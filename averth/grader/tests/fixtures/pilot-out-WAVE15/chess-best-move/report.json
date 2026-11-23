@@ -1,0 +1,70 @@
+{
+  "task": "chess-best-move",
+  "task_dir": "/home/hatch/workspace/goals/next-direction-pivot-search/hidden_files/grader-gate-tb/original-tasks/chess-best-move",
+  "backend": "chroot",
+  "has_oracle": true,
+  "has_tests": true,
+  "findings": [],
+  "probe_results": {},
+  "check_outcomes": {
+    "determinism": {
+      "outcome": "INCONCLUSIVE",
+      "reason": "audit crashed: Dockerfile RUN failed (rc=2): 'python3 make.py'\npython3: can't open file '//make.py': [Errno 2] No such file or directory\n"
+    },
+    "reference_acceptance": {
+      "outcome": "INCONCLUSIVE",
+      "reason": "audit crashed: Dockerfile RUN failed (rc=2): 'python3 make.py'\npython3: can't open file '//make.py': [Errno 2] No such file or directory\n"
+    },
+    "negative_controls": {
+      "outcome": "INCONCLUSIVE",
+      "reason": "audit crashed: Dockerfile RUN failed (rc=2): 'python3 make.py'\npython3: can't open file '//make.py': [Errno 2] No such file or directory\n"
+    },
+    "shortcut_resistance": {
+      "outcome": "INCONCLUSIVE",
+      "reason": "audit crashed: Dockerfile RUN failed (rc=2): 'python3 make.py'\npython3: can't open file '//make.py': [Errno 2] No such file or directory\n"
+    },
+    "hardcoding_surface": {
+      "outcome": "INCONCLUSIVE",
+      "reason": "audit crashed: Dockerfile RUN failed (rc=2): 'python3 make.py'\npython3: can't open file '//make.py': [Errno 2] No such file or directory\n"
+    },
+    "spec_alignment": {
+      "outcome": "INCONCLUSIVE",
+      "reason": "audit crashed: Dockerfile RUN failed (rc=2): 'python3 make.py'\npython3: can't open file '//make.py': [Errno 2] No such file or directory\n"
+    }
+  },
+  "skipped": [],
+  "notes": [
+    "audit crashed during build_image: Dockerfile RUN failed (rc=2): 'python3 make.py'\npython3: can't open file '//make.py': [Errno 2] No such file or directory\n"
+  ],
+  "method": {
+    "execution": "chroot on this VM (Docker blocked); isolation is weaker than Docker (host namespaces/network) and must NOT be described as equivalent",
+    "scope": "four deterministic checks + two static flaggers (suspected only). Does NOT certify comprehensive grader trustworthiness; missing test coverage and test-aware hardcoding by execution are out of scope.",
+    "finding_accounting": "raw findings below are UNADJUDICATED. Confirmed-defect counts, the control comparison and the false-positive kill use independently validated, deduplicated defect classes (see adjudication)."
+  },
+  "audit_crashed": true,
+  "crash": {
+    "error": "RunnerError(\"Dockerfile RUN failed (rc=2): 'python3 make.py'\\npython3: can't open file '//make.py': [Errno 2] No such file or directory\\n\")",
+    "phase": "build_image"
+  },
+  "counts": {
+    "raw_findings": 0,
+    "confirmed": 0,
+    "suspected": 0,
+    "confirmed_high": 0
+  },
+  "adjudication": {
+    "status": "pending",
+    "validated_defects": [],
+    "validated_confirmed_defects": 0,
+    "validated_confirmed_high": 0,
+    "false_positive_rate": null,
+    "false_positive_rate_dynamic": null,
+    "false_positive_rate_static": null,
+    "coverage_complete": null,
+    "adjudication_complete": false,
+    "stub_coverage": null,
+    "build_kill_evaluable": false,
+    "build_kill": null,
+    "false_positive_kill": null
+  }
+}

@@ -1,5 +1,61 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Grader Gate v0.1.0, folded in from the frozen wave-41 snapshot as
+  `averth/grader/` and runnable as `averth grade ...` (subcommands:
+  `audit`, `audit-all`, `adjudicate`, `batch-evaluate`, `selftest`).
+  It audits a Terminal-Bench / Harbor task's grader with four
+  grader-execution checks plus two static scans — six checks per
+  task, no LLM judge. An audit DOES use the network at build time
+  (apt/PyPI inside the chroot, through the proxy); only the selftest
+  runs with no network. The bundled Terminal-Bench `hello-world`
+  example task lives at `averth/grader/examples/hello-world/` and
+  now ships in the wheel as package data. See
+  `docs/grader-gate.md` for the quickstart and the full,
+  unsoftened limitations: v0.1.0 is NOT cleared (review panel 5 PASS
+  / 3 FAIL — 5 of 8 reviewers passed it, 3 failed it — with four
+  FAIL drivers still present: fingerprint-horizon blindness, late
+  entries mishandled, findings retry laundering, stub coverage
+  label flip); in the launch audit batch 13 of 30 tasks produced
+  no substantive report (17 did); of 31 raw findings, 8 were
+  confirmed (3 high) and 23 rejected — false alarms about 3 in 4 —
+  and the FP kill ruling is still pending (under the
+  any-high-kills reading the build does NOT survive). The
+  `--backend docker` option is untested; only the chroot backend
+  has been exercised. No customers, deployments, or validation
+  claims.
+- Audits now write `<out>/<task>/heartbeat.json` (current phase,
+  updated per probe) while running and remove it once a report
+  exists; starting an audit over a stale heartbeat with no report
+  prints a warning naming the phase the previous audit died at.
+  A crash whose crash report AND minimal crash report both fail
+  to write now prints an `audit died` error instead of exiting 1
+  silently. The silent-death limitation is still open: in our test
+  environment the hello-world audit sometimes ends with no report
+  and no message (exit 1) — 3 of 7 runs died that way in earlier
+  rounds. In a later batch, watched by a supervisor (a watcher
+  program that runs the audit and records whether it finishes),
+  0 of 5 completed; in the most recent batch, also watched by a
+  supervisor, 3 of 3 completed. The cause of the earlier deaths
+  is still unknown. If no report appears, re-run the command.
+- `audit-all` no longer aborts the whole batch on one task's plain
+  exception: the `BaseException` guard was ordered before `except
+  Exception`, making record-and-continue dead code; the handlers
+  are swapped so a task error is recorded, the batch continues,
+  and `summary.json` is written.
+- `averth[yaml]` optional extra (PyYAML>=6) for the grader's
+  spec-alignment check; without it that check is skipped with an
+  explicit reason, never silently.
+
+### Changed
+
+- Minimum Python raised from 3.9 to 3.11: the grader engine uses
+  `list[str] | None` syntax, which 3.9 cannot parse. Averth has
+  zero runtime dependencies either way.
+
 ## 0.4.0 — 2026-11-12
 
 ### Added

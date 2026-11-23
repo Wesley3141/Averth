@@ -9,6 +9,13 @@ Usage:
     averth simulate --attempts N --seed S [--jsonl PATH] [--html PATH]
                  [--agent NAME]
     averth pricing
+    averth grade <ggate ...> -- Grader Gate (wave-41 v0.1.0): audit a
+                 Terminal-Bench / Harbor task's grader. Subcommands:
+                 audit, audit-all, adjudicate, batch-evaluate,
+                 selftest. Everything after "grade" is passed through
+                 to the grader unchanged, e.g.
+                 averth grade audit <task-dir> --out /tmp/ggate-out
+                 averth grade selftest
 
 ``try`` is the one-command free run: it meters a trace file (a
 mini-SWE-agent trajectory, JSONL events, a Langfuse export, a Claude
@@ -167,6 +174,19 @@ def build_parser():
                         "exit; no API call, no key needed.")
     a.add_argument("--output", default=None, metavar="PATH",
                    help="Write the advisory text to a file.")
+    g = sub.add_parser(
+        "grade",
+        help="Grader Gate (v0.1.0): audit a benchmark task's grader. "
+             "Everything after 'grade' is passed through to the "
+             "grader unchanged (audit, audit-all, adjudicate, "
+             "batch-evaluate, selftest).",
+        # No --help of its own: cli.main() forwards everything after
+        # "grade" straight to the grader, so "averth grade --help"
+        # prints the grader's own help (prog "averth grade").
+        add_help=False)
+    g.add_argument("grade_args", nargs=argparse.REMAINDER,
+                   help="Arguments for the grader (see "
+                        "'averth grade --help').")
     return p
 
 
@@ -1154,6 +1174,17 @@ def _cmd_advise(args):
 
 
 def main(argv=None):
+    # "averth grade ..." forwards everything after "grade" straight
+    # to the grader (fix round 2026-11-22, R6 F4 / R2 O1). The old
+    # route parsed through the top-level parser with a REMAINDER
+    # positional, so a leading flag (averth grade --bogus, averth
+    # grade --timeout 5) was rejected by the *averth* parser naming
+    # the wrong program. Now the grader owns all argument errors
+    # under prog "averth grade", including --help.
+    _argv = sys.argv[1:] if argv is None else list(argv)
+    if _argv and _argv[0] == "grade":
+        from averth.grader.ggate import main as _grade_main
+        return _grade_main(_argv[1:])
     parser = build_parser()
     args = parser.parse_args(argv)
 
