@@ -9,7 +9,7 @@ averth trace traces.json --format langfuse
 
 Runs locally. Your traces never leave your machine.
 
-Averth has two parts. They are separate tools that share one repo and
+Averth has two features that share one repo and
 one install: **(a) the meter** — what most of this page is about, it
 measures what your AI agent runs cost; **(b) Grader Gate** — it checks
 the tests that decide whether an AI agent passed a benchmark task (a

@@ -7,7 +7,7 @@ A benchmark is a set of tasks used to score AI agents. Each task
 has a grader: the test suite that marks the task pass or fail.
 Grader Gate audits that grader — it runs the grader's own tests in
 different ways and reports where the grader itself may be wrong.
-It is part (b) of Averth, a separate tool from the meter (part (a),
+It is feature (b) of Averth, alongside the meter (feature (a),
 which measures what agent runs cost). It does not meter costs. For
 the meter, see the README and `docs/QUICKSTART.md`.
 
