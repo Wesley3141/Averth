@@ -1,1 +1,2 @@
 recursive-include averth/grader/examples/hello-world *
+recursive-include averth/grader/tests/fixtures/pilot-out-WAVE15 report.json

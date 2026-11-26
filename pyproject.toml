@@ -9,17 +9,18 @@ description = "Economic meter for production AI agents: fully loaded cost per ac
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["PyYAML>=6"]
 
 [project.optional-dependencies]
 langchain = ["langchain-core"]
 openai = ["openai"]
-# Grader Gate spec alignment (averth grade): without PyYAML the
-# spec-alignment check is skipped with an explicit reason, never
-# silently. The grader engine itself needs nothing beyond the
-# Python 3.11+ standard library.
+# Grader Gate spec alignment needs PyYAML for complete coverage.
+# Missing YAML still fails closed (test_skipped_static_blocks_build_kill).
+# Keep the old extra as an alias for existing install commands.
 yaml = ["PyYAML>=6"]
-dev = ["pytest>=8,<9"]
+# The self-test launches pytest subprocesses and pins 8.4.1 config discovery.
+selftest = ["pytest==8.4.1"]
+dev = ["pytest==8.4.1"]
 
 [project.scripts]
 averth = "averth.cli:main"
@@ -39,3 +40,4 @@ include = ["averth*"]
 # averth/grader/examples/hello-world/.
 [tool.setuptools.package-data]
 "averth.grader" = ["examples/hello-world/**"]
+"averth.grader.tests" = ["fixtures/pilot-out-WAVE15/*/report.json"]

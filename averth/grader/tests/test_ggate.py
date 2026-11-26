@@ -2654,7 +2654,11 @@ class TestGate1Round4(unittest.TestCase):
     def _run_main_captured(self, argv):
         out_buf = io.StringIO()
         err_buf = io.StringIO()
-        with contextlib.redirect_stdout(out_buf):
+        # These CLI validation tests never execute a task. Backend setup
+        # must not mask the argument error on a fresh install or non-root host.
+        with mock.patch.object(chroot_runner, "available", return_value=True), \
+                mock.patch.object(chroot_runner, "require_root"), \
+                contextlib.redirect_stdout(out_buf):
             with contextlib.redirect_stderr(err_buf):
                 rc = ggate.main(argv)
         return rc, out_buf.getvalue(), err_buf.getvalue()
@@ -2903,7 +2907,9 @@ class TestGate1Round4(unittest.TestCase):
 
             out_dir = os.path.join(td, "out")
             with mock.patch.object(ggate, "audit_task",
-                                   side_effect=_fake_audit):
+                                   side_effect=_fake_audit), \
+                    mock.patch.object(chroot_runner, "available", return_value=True), \
+                    mock.patch.object(chroot_runner, "require_root"):
                 err_buf = io.StringIO()
                 with contextlib.redirect_stderr(err_buf):
                     code = ggate.main(["audit-all", td, "--tasks",
@@ -2944,7 +2950,9 @@ class TestGate1Round4(unittest.TestCase):
 
             out_dir = os.path.join(td, "out")
             with mock.patch.object(ggate, "audit_task",
-                                   side_effect=_fake_audit):
+                                   side_effect=_fake_audit), \
+                    mock.patch.object(chroot_runner, "available", return_value=True), \
+                    mock.patch.object(chroot_runner, "require_root"):
                 err_buf = io.StringIO()
                 with contextlib.redirect_stderr(err_buf):
                     with self.assertRaises(KeyboardInterrupt):
@@ -3015,7 +3023,9 @@ class TestGate1Round4(unittest.TestCase):
             with mock.patch.object(
                     ggate, "audit_task",
                     return_value={"counts": {},
-                                  "audit_crashed": False}):
+                                  "audit_crashed": False}), \
+                    mock.patch.object(chroot_runner, "available", return_value=True), \
+                    mock.patch.object(chroot_runner, "require_root"):
                 err_buf = io.StringIO()
                 with contextlib.redirect_stderr(err_buf):
                     code = ggate.main(["audit", task, "--out", out_dir])
@@ -18301,9 +18311,9 @@ class TestGate1Wave27(unittest.TestCase):
 
     # -- backend unavailable (ggate.py:5188) --
     def test_backend_unavailable_closed_stderr_returns_2(self):
-        # Both backends are available on this VM (docker + chroot
-        # binaries exist), so force the branch by patching
-        # available() False; the patch is restored afterwards.
+        # Force backend unavailability even on hosts with no base rootfs.
+        # Root refusal has its own tests; reach the availability branch here.
+        available_before = chroot_runner.available()
         with tempfile.TemporaryDirectory() as tmp:
             task_dir = os.path.join(tmp, "task")
             os.makedirs(task_dir)
@@ -18311,13 +18321,15 @@ class TestGate1Wave27(unittest.TestCase):
             argv = ["audit", task_dir, "--out", out_dir,
                     "--oracle-runs", "2", "--backend", "chroot"]
             with mock.patch.object(chroot_runner, "available",
-                                   return_value=False):
+                                   return_value=False) as available, \
+                    mock.patch.object(chroot_runner, "require_root"):
                 self.assertEqual(self._run_main_quiet(argv), 2)
                 self.assertFalse(os.path.exists(out_dir))
                 self.assertEqual(self._run_main_closed(argv),
                                  ("returned", 2))
                 self.assertFalse(os.path.exists(out_dir))
-        self.assertTrue(chroot_runner.available())
+                self.assertEqual(available.call_count, 2)
+        self.assertEqual(chroot_runner.available(), available_before)
 
 
 
@@ -21811,19 +21823,19 @@ class TestGate1Wave33(unittest.TestCase):
         self.assertIsInstance(out["weird_deep"], str)
         self.assertIsInstance(parsed["weird_deep"], str)
 
-    def test_w33a_deep_1000_via_main_adjudicate(self):
+    def test_w33a_deep_200_via_main_adjudicate(self):
         rep = _full_report()
-        rep["weird_deep"] = self._w33_deep(1000)
+        # Exceed the sanitizer's depth cap of 50 while staying inside
+        # Python 3.11's JSON encoder/decoder recursion limit. The in-memory
+        # 1000-level regression above still checks deeper Python objects.
+        rep["weird_deep"] = self._w33_deep(200)
         with tempfile.TemporaryDirectory() as td:
             report_path = os.path.join(td, "report.json")
             dec_path = os.path.join(td, "decisions.json")
             out_path = os.path.join(td, "out.json")
             with open(report_path, "w") as f:
-                # json.dump (file) takes the pure-Python encoder
-                # and cannot even WRITE a 1000-deep value; the
-                # plain JSON file is built with json.dumps (C
-                # encoder), as R8 did -- the load + adjudicate +
-                # write path is what is under test.
+                # Exercise the load + adjudicate + write path using valid
+                # JSON that every supported interpreter can encode/decode.
                 f.write(json.dumps(rep))
             with open(dec_path, "w") as f:
                 json.dump({}, f)

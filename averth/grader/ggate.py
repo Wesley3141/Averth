@@ -11633,8 +11633,7 @@ def main(argv: list[str] | None = None) -> int:
     p_batch.add_argument("--out", required=True)
 
     sub.add_parser("selftest",
-                   help="run the bundled unit tests (no Docker, no "
-                   "root needed)")
+                   help="run the bundled tests (Linux; see docs/grader-gate.md)")
     p_selftest = sub.choices["selftest"]
 
     # Fix round 3 2026-11-22 (R6 R3/R4): name the offending flag
@@ -11697,6 +11696,18 @@ def main(argv: list[str] | None = None) -> int:
                         f"unrecognized arguments: {_tok}")
     args = ap.parse_args(_argv)
     if args.cmd == "selftest":
+        from importlib.metadata import PackageNotFoundError, version
+        try:
+            pytest_version = version("pytest")
+        except PackageNotFoundError:
+            pytest_version = None
+        if pytest_version != "8.4.1":
+            _progress_print(
+                "averth grade: error: selftest requires pytest==8.4.1 "
+                f"(found {pytest_version or 'none'}). Install it with "
+                f"{sys.executable} -m pip install pytest==8.4.1",
+                file=sys.stderr)
+            return 2
         import unittest
         import glob
         tests_dir = os.path.join(

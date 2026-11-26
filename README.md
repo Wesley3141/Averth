@@ -3,11 +3,13 @@
 **One command on your traces reveals the change worth testing.** Averth measures the fully-loaded cost of every AI agent run — model spend, retries, tool calls, human review — and names the single fix worth trying first.
 
 ```bash
-pip install averth
+pip install git+https://github.com/Wesley3141/Averth.git
 averth trace traces.json --format langfuse
 ```
 
 Runs locally. Your traces never leave your machine.
+
+Requires Python 3.11+. Install from GitHub until a PyPI release is available.
 
 Averth has two features that share one repo and
 one install: **(a) the meter** — what most of this page is about, it
@@ -59,7 +61,7 @@ What it is not: another cost dashboard. The output of an Averth run is a concret
 trace file):
 
 ```bash
-pip install averth
+pip install git+https://github.com/Wesley3141/Averth.git
 averth trace run-2026-09.json --format langfuse --html report.html
 ```
 
@@ -126,11 +128,17 @@ tool, not a layer on the meter: it audits a task's grader, it does
 not meter costs. It runs four grader-execution checks plus two
 static scans — six checks per task, no LLM judge.
 
-**Check the tool itself** (works anywhere, no root needed):
+**Check the tool itself** (Linux; install the self-test dependencies
+first):
 
 ```bash
-averth grade selftest   # 1,463 tests, no Docker needed
+pip install "averth[selftest] @ git+https://github.com/Wesley3141/Averth.git"
+averth grade selftest
 ```
+
+The full suite assumes Linux filesystem tools and a writable grader work
+directory. On macOS, use a disposable Linux container; see the
+[self-test setup](docs/grader-gate.md#1-check-the-tool-itself-linux).
 
 **Audit the example task** (needs a repo checkout, root, and a
 base rootfs — see below):
@@ -138,7 +146,7 @@ base rootfs — see below):
 ```bash
 git clone https://github.com/Wesley3141/Averth.git
 cd Averth
-pip install -e '.[yaml]'
+pip install -e .
 averth grade audit averth/grader/examples/hello-world --out /tmp/ggate-qs
 ```
 

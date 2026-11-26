@@ -18,10 +18,12 @@ python3 -m venv ../averth-venv
 ../averth-venv/bin/pip install -e .
 ```
 
-Prerequisites: Python 3.9 or newer, `curl` (for the download below),
+Prerequisites: Python 3.11 or newer, `curl` (for the download below),
 and git (to obtain the checkout, and for the reproduction script
-below). Averth itself has zero required dependencies. After `pip install -e .`, plain `averth try …`
-also works; the `../averth-venv/bin/python -m averth.cli` form below
+below). The package installs PyYAML for Grader Gate; the meter itself
+uses only the standard library. After installing, activate the venv
+with `source ../averth-venv/bin/activate` to use plain `averth try …`;
+the `../averth-venv/bin/python -m averth.cli` form below
 is the same thing spelled out. If averth reports invalid choice: 'try'
 for the subcommand, your checkout is older than the merge; update it
 (`git pull`).

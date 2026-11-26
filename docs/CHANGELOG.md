@@ -46,15 +46,34 @@
   Exception`, making record-and-continue dead code; the handlers
   are swapped so a task error is recorded, the batch continues,
   and `summary.json` is written.
-- `averth[yaml]` optional extra (PyYAML>=6) for the grader's
-  spec-alignment check; without it that check is skipped with an
-  explicit reason, never silently.
+- `averth[selftest]` extra installs pytest 8.4.1, the version needed
+  by the grader's subprocess oracle tests. Self-test reports a setup
+  error before discovery when pytest is absent or incompatible.
+
+### Fixed
+
+- Wheel and source archive include both pilot report fixtures used by
+  the bundled grader tests. The package-data pattern is restricted to
+  `fixtures/pilot-out-WAVE15/*/report.json`.
+- Try-it tests use a committed historical case-study ledger extract
+  instead of an absent path from another branch.
+- CLI unit tests mock backend prerequisites instead of depending on
+  the original VM's rootfs. The JSON round-trip regression uses a
+  depth supported by Python 3.11, still beyond the sanitizer's cap;
+  the separate in-memory 1,000-level regression is preserved.
+- Setup docs use the GitHub install route, require Python 3.11+,
+  document the self-test dependency extra, and correct the mini-SWE
+  trace yield from 24% to 21%. Full self-test platform assumptions
+  are documented instead of claiming it works anywhere.
 
 ### Changed
 
 - Minimum Python raised from 3.9 to 3.11: the grader engine uses
-  `list[str] | None` syntax, which 3.9 cannot parse. Averth has
-  zero runtime dependencies either way.
+  `list[str] | None` annotations, which require a newer interpreter.
+- PyYAML>=6 is a runtime dependency so Grader Gate spec alignment
+  runs on a normal install. The old `[yaml]` extra remains an alias.
+  Missing YAML still leaves coverage incomplete; the existing
+  `test_skipped_static_blocks_build_kill` regression pins that behavior.
 
 ## 0.4.0 — 2026-11-12
 

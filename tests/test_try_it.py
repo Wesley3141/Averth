@@ -23,7 +23,8 @@ TRAJ = os.path.join(FIXTURES, "django-15930.traj.json")
 EVENTS = os.path.join(FIXTURES, "trace-events-django-15930.jsonl")
 CHECKS = os.path.join(FIXTURES, "case-study-1-checks.json")
 ALLOWLIST = os.path.join(FIXTURES, "case-study-1-allowlist.json")
-LEDGER = os.path.join(REPO, "case-study-1", "v0-run", "evidence_ledger.json")
+LEDGER = os.path.join(REPO, "tests", "fixtures",
+                      "case-study-1-evidence-ledger.json")
 MODEL = "claude-sonnet-4-20250514"
 
 

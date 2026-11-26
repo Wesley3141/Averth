@@ -17,7 +17,7 @@ not a savings estimate; intervention timing was not measured.
   human escalations: 0, reopened: 0
 - Total metered cost: $17.49; fully loaded per success: $1.94
 - Context compounding: 9.4x input growth first to last step
-- Yield ratio: 24% terminal-path tokens (76% burned on retries/dead ends)
+- Yield ratio: 21% terminal-path tokens (79% burned on retries/dead ends)
 - Heavy tail: p50 $1.22 / p95 $3.92 / max $3.92; top 5% consumed 22%
 
 ## Issues found

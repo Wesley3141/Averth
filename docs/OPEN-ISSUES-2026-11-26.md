@@ -1,5 +1,9 @@
 # Averth — Open Issues and Fixes
 
+**Local fix follow-up:** see [the implementation and verification report](FIX-REPORT-2026-11-26.md)
+for work on `fix/self-test-packaging`. The record below describes the
+original handoff; these fixes have not been merged or published.
+
 **Date:** 2026-11-26
 **Master:** `fcd7a16` ("Grader Gate is a feature of Averth, not a separate tool")
 **Purpose:** a complete, checkable list of everything currently broken, blocked, or

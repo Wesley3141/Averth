@@ -63,19 +63,21 @@ completion.
 Requires Python 3.11+.
 
 ```sh
-pip install averth
+pip install git+https://github.com/Wesley3141/Averth.git
 ```
 
-With YAML support for spec alignment (optional; without it, spec
-alignment is skipped with an explicit reason, never silently):
+Install from GitHub until a PyPI release is available. PyYAML is
+installed automatically for spec alignment. To run the bundled
+self-test, also install its pinned pytest dependency:
 
 ```sh
-pip install "averth[yaml]"
+pip install "averth[selftest] @ git+https://github.com/Wesley3141/Averth.git"
 ```
 
-Runtime dependencies: none beyond the Python 3.11+ standard library
-(PyYAML only for the optional spec-alignment check). `pytest` is
-needed only to run the test suite.
+Runtime dependency: PyYAML. If it is removed, spec alignment is
+explicitly skipped and coverage remains incomplete. The meter
+itself uses the standard library; pytest is needed only for tests.
+From a checkout, use `python -m pip install -e '.[selftest]'`.
 
 ## Invocation
 
@@ -93,33 +95,39 @@ Everything after `averth grade` goes straight to Grader Gate.
 
 ## Quickstart
 
-### 1. Check the tool itself (works anywhere, no root needed)
+### 1. Check the tool itself (Linux)
 
 ```sh
 averth grade selftest
 ```
 
-That runs the tool's own 1,463 built-in tests. It checks the tool
-itself; it does not audit any task. It takes about 4 minutes.
+That runs the tool's bundled tests. It checks the tool itself;
+it does not audit any task. Allow about 20–40 minutes; runtime
+depends on the machine.
+
+The full suite currently assumes Linux filesystem tools and a writable
+`/home/hatch/ggate-chroot-work` for filesystem tests. On macOS, run it in
+a disposable Linux container. No Docker is needed on a Linux host;
+tests needing the original audit rootfs explicitly skip when it is absent.
+The install and meter commands also work on macOS.
 
 The selftest gate is pinned to pytest 8.4.1. Two tests pin pytest
 8.4.1 behavior for empty `.pytest.ini` files and fail under pytest
 9.1.1 (pytest 9 treats an empty `pytest.ini` as the config source,
 so the empty file wins where 8.4.1 fell through to
 `pyproject.toml`); an interpreter with no pytest at all fails the
-tests that spawn `python -m pytest`. If the selftest fails on
-those two tests, check your pytest version first. The pin is
-recorded in `~/workspace/grader-gate-venv/pytest-pin.txt`
-(`pytest==8.4.1`); recreate the venv with `python -m venv
-~/workspace/grader-gate-venv && ~/workspace/grader-gate-venv/bin/pip
-install -r ~/workspace/grader-gate-venv/pytest-pin.txt`.
+tests that spawn `python -m pytest`. The `[selftest]` extra above
+installs that version. Missing or incompatible pytest causes an
+immediate setup error with an install command, before tests run.
+Use a short temporary-directory path (for example `TMPDIR=/tmp`)
+if your platform's default path exceeds Unix socket limits.
 
 ### 2. Audit the example task (needs a repo checkout, root, and a base rootfs)
 
 The example task is Terminal-Bench `hello-world` (a real public
 task: create `/app/hello.txt` containing `Hello, world!`). The
 example files ship in the wheel as package data, so a plain
-`pip install averth` bundles them too — the installed copy lives
+GitHub install bundles them too — the installed copy lives
 at `averth/grader/examples/hello-world` under your install (find
 it with `python -c "import averth.grader as g, os; print(os.path.
 join(os.path.dirname(g.__file__), 'examples', 'hello-world'))"`)
@@ -131,7 +139,7 @@ there is currently no supported way to get one).
 ```sh
 git clone https://github.com/Wesley3141/Averth.git
 cd Averth
-pip install -e '.[yaml]'
+pip install -e .
 averth grade audit averth/grader/examples/hello-world --out /tmp/ggate-qs
 ```
 

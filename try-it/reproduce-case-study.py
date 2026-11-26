@@ -29,7 +29,7 @@ failure mode). What it does NOT check: the 3.84x 12-run leaderboard
 gap, the 0-tool-failures claim, and the $0.9832 unrounded total
 (checked only through its rounded parts and the ratio).
 
-Prerequisites: Python 3.9+, git, curl, internet access (public S3,
+Prerequisites: Python 3.11+, git, curl, internet access (public S3,
 GitHub, Hugging Face, and PyPI URLs), and about a minute for the
 Django install (47 to 86 seconds measured; allow more on a slow
 connection). Everything lands under --work-dir (default
