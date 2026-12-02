@@ -2460,9 +2460,14 @@ class TestDepsFidelityError(RunnerError):
 def _ensure_test_deps(root: str, workdir: str, env: dict[str, str],
                       timeout_s: int, log: list[str],
                       specs: list[str]) -> dict[str, str]:
-    """Install the task's declared test dependencies (the run-tests.sh
-    `uv pip install` specs, minus pytest itself) into system python
-    at build time (Gate 1 round-3 Q6A). The task's run-tests.sh
+    """Install the task's declared test dependencies (the
+    run-tests.sh `uv pip install` specs and the install.sh pip
+    declarations, minus pytest itself) into system python
+    at build time (Gate 1 round-3 Q6A; install.sh source added by
+    the P0 fix, 2026-12-02 — tasks that declare their test deps at
+    build time landed them in a uv project venv the CLI's system
+    pytest never sees, so their tests died on imports and the
+    oracle baseline came out partial). The task's run-tests.sh
     installs them into a throwaway venv; the CLI runs pytest from
     system python, so without this step the tests cannot import
     their dependencies at all (csv-to-parquet needs pandas/pyarrow,
@@ -2828,8 +2833,9 @@ def _build_image_inner(task_dir: str, image_tag: str,
             _IMAGES[image_tag]["pytest_fidelity"] = f"inconclusive: {exc}"
             log.append(f"PYTEST FIDELITY: {exc}")
         # Grading preparation (Gate 1 round-3 Q6A): reproduce the
-        # task's own grading preparation, parsed from run-tests.sh.
-        # The declared test dependencies are installed into system
+        # task's own grading preparation, parsed from run-tests.sh
+        # and the task's install.sh pip declarations (P0 fix,
+        # 2026-12-02). The declared test dependencies are installed into system
         # python (the task venv is NOT reproduced: same package
         # versions, system python instead — a recorded fidelity
         # note, not a silent difference). Data generation, when the

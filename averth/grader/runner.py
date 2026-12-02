@@ -1753,6 +1753,97 @@ _SPEC_ALLOWLIST_RE = re.compile(
     r"(===?[A-Za-z0-9_.*+!\-]+)?$")
 _PYTEST_VERSION_RE = re.compile(r"^[A-Za-z0-9_.*+!\-]+$")
 
+# pip-install lines in a task's install.sh (P0 fix, 2026-12-02).
+# install.sh is the task's build-time setup script: the Dockerfile
+# COPYs it into the image and RUNs it, so its declarations are part
+# of the environment the task's tests were written against.
+_INSTALL_SH_PIP_RES = (
+    re.compile(r"^uv\s+pip\s+install\s+(.+)$"),
+    re.compile(r"^(?:python3?\s+-m\s+)?pip3?\s+install\s+(.+)$"),
+)
+
+
+def _pip_spec_name(spec: str) -> str | None:
+    """The normalized package name of an allowlisted pip spec
+    (lower-cased, _ and - unified, extras stripped), or None when
+    the spec has no leading package name."""
+    m = re.match(r"^([A-Za-z0-9_.\-]+)", spec)
+    if not m:
+        return None
+    return m.group(1).lower().replace("_", "-")
+
+
+def _install_sh_declared_deps(task_dir: str) -> tuple[list[str],
+                                                      list[str],
+                                                      list[str]]:
+    """Test dependencies declared by the task's install.sh pip
+    lines (P0 fix, 2026-12-02).
+
+    Why this exists: the derived pytest image reproduced only the
+    deps declared in run-tests.sh. Tasks that declare their test
+    dependencies at build time — path-tracing's install.sh runs
+    `uv pip install pillow==11.2.1 numpy==2.3.1` — landed those
+    packages in the build's uv project venv, which the CLI's
+    system-python pytest never sees, so tests importing them died
+    with ModuleNotFoundError and the oracle baseline came out
+    partial (path-tracing 4/5, path-tracing-reverse 2/3 in the
+    2026-12-01 P0 re-check). install.sh is executed verbatim by the
+    Dockerfile build either way; this scan only lifts its pip
+    declarations into the same system-python install the
+    run-tests.sh declarations already get.
+
+    Returns (specs, skipped_tokens, pytest_tokens):
+    - specs: allowlist-validated specs, in file order. pytest
+      tokens are NOT specs (the runner version is governed by
+      run-tests.sh) and are returned separately for the record.
+    - skipped_tokens: tokens that are neither flags, pytest, nor
+      allowlist specs (URLs, paths, flag values). They are NEVER
+      installed; they are recorded so the omission is visible in
+      the audit record, not silent. Unlike run-tests.sh — which
+      the CLI bypasses, so an unparseable line there makes the
+      audit fidelity-inconclusive — install.sh IS executed
+      verbatim by the build, so a skipped token here does not
+      make the preparation unreproducible; it only means that
+      token's package is not mirrored into system python.
+    `uv add` lines are not parsed: they target the project venv,
+    not a pip declaration.
+    """
+    path = os.path.join(task_dir, "install.sh")
+    try:
+        with open(path) as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return [], [], []
+    specs: list[str] = []
+    skipped: list[str] = []
+    pytest_tokens: list[str] = []
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        # A pip install may be one segment of a compound command
+        # (`cd /app && uv pip install ...`); test each segment.
+        for segment in re.split(r"&&|;", line):
+            segment = segment.strip()
+            m = None
+            for rx in _INSTALL_SH_PIP_RES:
+                m = rx.match(segment)
+                if m:
+                    break
+            if not m:
+                continue
+            for token in m.group(1).split():
+                if token.startswith("-"):
+                    continue
+                if (token == "pytest" or token.startswith("pytest==")
+                        or token.startswith("pytest[")):
+                    pytest_tokens.append(token)
+                elif _SPEC_ALLOWLIST_RE.match(token):
+                    specs.append(token)
+                else:
+                    skipped.append(token)
+    return specs, skipped, pytest_tokens
+
 
 def grading_preparation(task_dir: str) -> dict:
     """Parse the task's run-tests.sh into a grading-preparation
@@ -1765,7 +1856,20 @@ def grading_preparation(task_dir: str) -> dict:
     "data_generation_commands", "preparation_steps", "unparsed_lines"}.
     - pytest_version / test_deps come from the `uv pip install`
       line(s) (pytest itself is the runner version; the rest are the
-      test dependencies the grader needs to import).
+      test dependencies the grader needs to import). test_deps ALSO
+      includes the pip declarations of the task's install.sh (P0
+      fix, 2026-12-02 — see _install_sh_declared_deps): a task may
+      declare its test dependencies at build time instead of in
+      run-tests.sh, and those declarations are part of the
+      environment its tests were written against. record
+      ["test_deps_provenance"] says which file each dep came from;
+      a name already declared in run-tests.sh wins over the same
+      name in install.sh (the grading procedure's own declaration
+      is the fidelity target), and the superseded install.sh spec
+      is recorded in record["install_sh_superseded_specs"].
+      Tokens in install.sh pip lines that are not installable
+      specs are recorded in record["install_sh_skipped_tokens"],
+      never installed.
     - data_generation is an ORDERED LIST of {"script", "seeded",
       "randomness", "evidence", "command"} — one entry per recognized
       data-generation step, in run-tests.sh order (Gate 1 round-5
@@ -1791,6 +1895,9 @@ def grading_preparation(task_dir: str) -> dict:
         "source": "run-tests.sh",
         "pytest_version": None,
         "test_deps": [],
+        "test_deps_provenance": {"run-tests.sh": [], "install.sh": []},
+        "install_sh_skipped_tokens": [],
+        "install_sh_superseded_specs": [],
         "pytest_command": None,
         "pytest_command_equivalence": None,
         "data_generation": [],
@@ -1836,6 +1943,8 @@ def grading_preparation(task_dir: str) -> dict:
                     continue
                 elif _SPEC_ALLOWLIST_RE.match(spec):
                     record["test_deps"].append(spec)
+                    record["test_deps_provenance"][
+                        "run-tests.sh"].append(spec)
                 else:
                     # URL, git+..., path, or a flag's value: not an
                     # installable spec. Never installed; the line
@@ -1869,6 +1978,30 @@ def grading_preparation(task_dir: str) -> dict:
             record["pytest_command"] = line
             continue
         record["unparsed_lines"].append(line)
+    # P0 fix (2026-12-02): merge the test dependencies the task
+    # declares at build time in install.sh. Name-keyed dedup: a
+    # name already declared (run-tests.sh first, then earlier
+    # install.sh lines) wins; the later spec is recorded as
+    # superseded, never installed twice with a conflicting pin.
+    ish_specs, ish_skipped, _ish_pytest = _install_sh_declared_deps(
+        task_dir)
+    if ish_specs or ish_skipped:
+        declared_names = {
+            _pip_spec_name(s) for s in record["test_deps"]}
+        for spec in ish_specs:
+            name = _pip_spec_name(spec)
+            if name is not None and name in declared_names:
+                record["install_sh_superseded_specs"].append(spec)
+                continue
+            record["test_deps"].append(spec)
+            record["test_deps_provenance"]["install.sh"].append(spec)
+            if name is not None:
+                declared_names.add(name)
+        record["install_sh_skipped_tokens"] = ish_skipped
+        added = record["test_deps_provenance"]["install.sh"]
+        if added:
+            record["preparation_steps"].append(
+                f"install test deps (install.sh): {' '.join(added)}")
     record["pytest_command_equivalence"] = pytest_command_equivalence(
         record["pytest_command"], task_dir)
     return record

@@ -2493,6 +2493,92 @@ class TestGate1Round3(unittest.TestCase):
                              ["requests[socks]==2.32.3", "pandas"])
             self.assertEqual(prep["unparsed_lines"], [])
 
+    # -- P0 fix (2026-12-02): install.sh-declared test deps --
+    def test_grading_preparation_install_sh_deps(self):
+        # The 2026-12-01 P0 re-check found tasks that declare their
+        # test dependencies at build time (path-tracing: install.sh
+        # `uv pip install pillow==11.2.1 numpy==2.3.1`) got a derived
+        # pytest image without them — the deps landed in the build's
+        # uv project venv, invisible to system python — so the
+        # similarity test died with ModuleNotFoundError and the
+        # oracle baseline came out partial (4/5, 2/3). install.sh
+        # declarations must join test_deps with provenance.
+        with tempfile.TemporaryDirectory() as td:
+            with open(os.path.join(td, "run-tests.sh"), "w") as f:
+                f.write("#!/bin/bash\n"
+                        "uv pip install pytest==8.4.1\n"
+                        "pytest $TEST_DIR/test_outputs.py -rA\n")
+            with open(os.path.join(td, "install.sh"), "w") as f:
+                f.write("#!/bin/bash\n"
+                        "apt-get update\n"
+                        "uv init\n"
+                        "uv add pytest==8.4.1\n"
+                        "uv pip install pillow==11.2.1 numpy==2.3.1\n")
+            prep = runner.grading_preparation(td)
+            self.assertEqual(prep["test_deps"],
+                             ["pillow==11.2.1", "numpy==2.3.1"])
+            self.assertEqual(prep["test_deps_provenance"], {
+                "run-tests.sh": [],
+                "install.sh": ["pillow==11.2.1", "numpy==2.3.1"]})
+            self.assertEqual(prep["install_sh_skipped_tokens"], [])
+            self.assertEqual(prep["install_sh_superseded_specs"], [])
+            self.assertEqual(prep["unparsed_lines"], [])
+
+    def test_grading_preparation_install_sh_dedup_run_tests_wins(self):
+        # Same package name in both files: the run-tests.sh
+        # declaration is the grading procedure's own and wins; the
+        # install.sh pin is recorded as superseded, never installed
+        # twice with a conflicting pin.
+        with tempfile.TemporaryDirectory() as td:
+            with open(os.path.join(td, "run-tests.sh"), "w") as f:
+                f.write("#!/bin/bash\n"
+                        "uv pip install pytest==8.4.1 pandas==2.1.4\n"
+                        "pytest $TEST_DIR/test_outputs.py -rA\n")
+            with open(os.path.join(td, "install.sh"), "w") as f:
+                f.write("uv pip install pandas==2.3.0 numpy\n")
+            prep = runner.grading_preparation(td)
+            self.assertEqual(prep["test_deps"],
+                             ["pandas==2.1.4", "numpy"])
+            self.assertEqual(prep["install_sh_superseded_specs"],
+                             ["pandas==2.3.0"])
+
+    def test_grading_preparation_install_sh_skips_bad_tokens(self):
+        # A URL token in an install.sh pip line is never installed
+        # and never becomes a spec; it is recorded as skipped.
+        # pytest on the line is the runner, not a dep. Unlike a bad
+        # run-tests.sh line, this does NOT poison unparsed_lines:
+        # install.sh is executed verbatim by the build, so the
+        # preparation is still reproducible.
+        with tempfile.TemporaryDirectory() as td:
+            with open(os.path.join(td, "run-tests.sh"), "w") as f:
+                f.write("#!/bin/bash\n"
+                        "uv pip install pytest==8.4.1\n"
+                        "pytest $TEST_DIR/test_outputs.py -rA\n")
+            with open(os.path.join(td, "install.sh"), "w") as f:
+                f.write("uv pip install pytest==8.4.1 "
+                        "https://evil.example/x.whl numpy\n")
+            prep = runner.grading_preparation(td)
+            self.assertEqual(prep["test_deps"], ["numpy"])
+            self.assertEqual(prep["install_sh_skipped_tokens"],
+                             ["https://evil.example/x.whl"])
+            self.assertEqual(prep["unparsed_lines"], [])
+
+    def test_grading_preparation_path_tracing_real_task(self):
+        # Gate 1 round-4 portability: skip cleanly when the
+        # original task dirs are absent (see the pandas test).
+        task_dir = os.path.join(self._tasks_root(), "path-tracing")
+        if not os.path.isdir(task_dir):
+            self.skipTest(
+                "original Terminal-Bench task dirs not present in "
+                "this environment; the install.sh parse cannot be "
+                "exercised here")
+        prep = runner.grading_preparation(task_dir)
+        self.assertEqual(prep["test_deps"],
+                         ["pillow==11.2.1", "numpy==2.3.1"])
+        self.assertEqual(
+            prep["test_deps_provenance"]["install.sh"],
+            ["pillow==11.2.1", "numpy==2.3.1"])
+
     # -- P0.2 (runner side): collect-only inventory --
     def test_collect_only_parse_and_exact_inventory(self):
         out = (

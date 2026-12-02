@@ -52,6 +52,25 @@
 
 ### Fixed
 
+- Grader Gate's derived pytest image now installs the test
+  dependencies a task declares at build time in its `install.sh`
+  (e.g. path-tracing's `uv pip install pillow==11.2.1
+  numpy==2.3.1`), not only the ones declared in `run-tests.sh`.
+  Before this fix those packages landed in the build's uv project
+  venv, which the harness's system-python pytest never sees, so
+  tests importing them died with `ModuleNotFoundError` and the
+  oracle baseline came out partial (path-tracing 4 of 5 tests,
+  path-tracing-reverse 2 of 3, in the 2026-12-01 P0 re-check) and
+  the resulting `reference_acceptance` flags were environment
+  artifacts, not grader defects. Declared specs are validated
+  against the same allowlist as `run-tests.sh` specs, deduplicated
+  by package name with the `run-tests.sh` declaration winning, and
+  recorded with per-file provenance (`test_deps_provenance`) in the
+  audit's grading-preparation record; tokens that are not
+  installable specs are recorded as skipped, never installed. A
+  declared dependency that cannot be installed still makes the
+  audit fidelity-inconclusive instead of running probes on a
+  partial environment.
 - Wheel and source archive include both pilot report fixtures used by
   the bundled grader tests. The package-data pattern is restricted to
   `fixtures/pilot-out-WAVE15/*/report.json`.
