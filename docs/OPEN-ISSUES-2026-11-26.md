@@ -121,7 +121,14 @@ adjudications, not the plan text.
 
 ### 2.1 Master fails its own self-test — keeper + fixtures patches unmerged
 
-- **State:** FAIL. The cleanest measurement is the adjudicating control run on
+- **Resolution (2026-12-01):** RESOLVED by merge. Wesley approved merging
+  `fix/self-test-packaging` (`c3978d8`) on Dec 1; master fast-forwarded
+  582a389 → c3978d8 with no conflicts. Post-merge verification on master:
+  `averth grade selftest` 1,465 ran, **OK** (3 skips, 219 s, pytest 8.4.1
+  venv); meter suite (`pytest tests/`) 624 passed, 1 skipped. Pre-merge
+  baseline the same day: selftest 1,463 ran, FAILED (failures=2, skipped=3).
+  The historical FAIL record below is kept as the pre-merge evidence.
+- **State (pre-merge, historical):** FAIL. The cleanest measurement is the adjudicating control run on
   pristine master, no yaml, no fault: **1,463 ran, 118 FAIL / 3 ERROR / 10 skips**.
   Earlier fault-affected runs showed 120–123 FAIL and 69–73 ERROR. The failure
   signature, named "119/2" from the Nov 22 wave-42 run (1,424 tests: 119 failures,
@@ -322,6 +329,25 @@ adjudications, not the plan text.
   adjudication gate, defined in the P0 harness work (see §6) — was never
   adjudicated. The pair is HELD; escalate to Wesley **Dec 25, 2026** if
   unresolved.
+- **Resolution (2026-12-01):** RESOLVED. Wesley approved the fix-branch merge
+  the same day; master fast-forwarded to `c3978d8` and the self-test went
+  green (1,465 ran, OK, 3 skips; meter suite 624 passed, 1 skipped). After
+  six spaced write probes passed (shell + Python tempfile, 03:41–03:50 UTC)
+  plus the green self-test, both audits executed end-to-end on the 4.1 task
+  dirs (chroot backend, oracle-runs 3): each task produced 2 suspected
+  findings, 0 confirmed. Gate (p) adjudicated: **Level 1 for both findings**
+  (path-tracing `test_image_c_exists` passes a zero-byte `image.c`, 1 of 5
+  tests; path-tracing-reverse the same for `mystery.c`, 1 of 3 tests; the
+  remaining tests fail and an empty submission fails every test, so under
+  all-pass aggregation neither task passes — stated Level 1 conditional on
+  all-pass aggregation, with the legacy `tests/test.sh` scoring rule still
+  unverified, per the harness PROVENANCE caveat). The `reference_acceptance`
+  suspicion on `test_image_similarity` in both tasks is an environment
+  artifact (numpy missing from the derived pytest image) and is rejected as
+  a grader defect, matching the v1 adjudication. Per the template rules the
+  findings-first outreach form is not sendable at Level 1; the fallback is
+  the v7 permission-first variant, which needs its own fresh tap. Full
+  record: `grader-p0-2026-11-24/recheck-2026-12-01/`.
 - **What remains:** re-run only when repeated write probes spaced minutes apart
   pass, plus a green self-test. Harness (workspace-side — see §6):
   `grader-p0-2026-11-24/` with the 4.1 task dirs, the build script, the probe
