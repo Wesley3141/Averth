@@ -52,6 +52,19 @@
 
 ### Fixed
 
+- Grader Gate's chroot image builder now supports the Dockerfile
+  `ARG` instruction (defaults recorded as build-time variables,
+  visible to `RUN` steps and to expansion in later instructions,
+  `ENV` taking precedence, never persisted into the image env)
+  and expands glob wildcards in `COPY` sources against the build
+  context, as Docker does. Before this fix, bn-fit-modify
+  (`ARG BN_URL=...`, curled by the next `RUN`) crashed the build
+  with "unsupported Dockerfile instruction: ARG" and
+  mahjong-winninghand (`COPY protected/*.json /app/`) with "COPY
+  source does not exist", so neither task could be audited at
+  all; both crashes surfaced in the 2026-12-02 v1 re-run. A glob
+  pattern with no matches, a pattern escaping the build context,
+  and an invalid `ARG` name are build errors (fail closed).
 - Grader Gate's derived pytest image now installs the test
   dependencies a task declares at build time in its `install.sh`
   (e.g. path-tracing's `uv pip install pillow==11.2.1

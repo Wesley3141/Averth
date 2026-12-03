@@ -79,6 +79,7 @@ Known fidelity deltas vs Docker (recorded, not hidden):
 from __future__ import annotations
 
 import contextlib
+import glob
 import hashlib
 import json
 import os
@@ -2066,6 +2067,40 @@ def _parse_dockerfile(path: str) -> list[tuple[str, str]]:
     return out
 
 
+_ARG_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _parse_arg_args(args: str, prior: dict[str, str]) -> dict[str, str]:
+    """Parse an ARG instruction's args into {NAME: default}.
+
+    Docker semantics: `ARG NAME=default` declares a build-time
+    variable usable by later instructions (and visible to RUN as an
+    environment variable) that does NOT persist into the image env.
+    `ARG NAME` without a default takes the build-time value; this
+    builder has no --build-arg channel, so it records an empty
+    default. A default may reference earlier ARGs (expanded against
+    `prior`). An invalid name is a build error, fail closed —
+    silently ignoring a malformed ARG would build a different image
+    than the Dockerfile describes (bn-fit-modify declares
+    `ARG BN_URL=https://...` and curls it in the next RUN; before
+    this, ARG raised "unsupported Dockerfile instruction" and the
+    task could not be audited at all).
+    """
+    out: dict[str, str] = {}
+    try:
+        tokens = shlex.split(args)
+    except ValueError as exc:
+        raise RunnerError(f"unparsable ARG instruction: {args!r} ({exc})")
+    for token in tokens:
+        name, eq, default = token.partition("=")
+        if not _ARG_NAME_RE.match(name):
+            raise RunnerError(f"invalid ARG name in {args!r}: {name!r}")
+        out[name] = _expand_env(default, {**prior, **out}) if eq else ""
+    if not out:
+        raise RunnerError(f"empty ARG instruction: {args!r}")
+    return out
+
+
 def _parse_env_args(args: str, env: dict[str, str]) -> dict[str, str]:
     """Parse an ENV instruction's args into {KEY: value}."""
     result: dict[str, str] = {}
@@ -2209,6 +2244,10 @@ def _apply_copy(task_dir: str, root: str, workdir: str, args: str) -> None:
       ends in "/", is an existing directory, or there are multiple
       sources) or to the dest path itself.
     - Multiple sources require a directory dest.
+    - A source containing glob wildcards (`*`, `?`, `[`) is
+      expanded against the build context (Docker semantics); the
+      matches become the sources, and a pattern with no matches is
+      a build error.
     Sources must stay inside the build context (a ".." escape is a
     build error, fail closed). --chown=<user>[:<group>] is resolved
     against the root's /etc/passwd and /etc/group and applied to the
@@ -2234,6 +2273,34 @@ def _apply_copy(task_dir: str, root: str, workdir: str, args: str) -> None:
         dest_abs = dest
     else:
         dest_abs = os.path.normpath(os.path.join(workdir, dest))
+    dest_is_dir = dest.endswith("/") or len(src_list) > 1
+    # Glob sources (Docker expands wildcards in COPY sources
+    # against the build context; mahjong-winninghand's
+    # `COPY protected/*.json /app/` crashed the build with "COPY
+    # source does not exist: 'protected/*.json'" before this). The
+    # pattern itself must pass the same context-escape checks as a
+    # literal source BEFORE expansion; matches are then plain
+    # context-relative paths and go through the per-source checks
+    # below unchanged. A pattern matching nothing is a build error,
+    # as in Docker.
+    expanded_srcs: list[str] = []
+    for src in src_list:
+        if any(c in src for c in "*?["):
+            norm_pat = os.path.normpath(src)
+            if os.path.isabs(norm_pat) or norm_pat == ".." \
+                    or norm_pat.startswith("../"):
+                raise RunnerError(
+                    f"COPY source escapes the build context: {src!r}")
+            matches = sorted(
+                os.path.relpath(p, task_dir)
+                for p in glob.glob(os.path.join(task_dir, norm_pat)))
+            if not matches:
+                raise RunnerError(
+                    f"COPY source does not exist: {src!r}")
+            expanded_srcs.extend(matches)
+        else:
+            expanded_srcs.append(src)
+    src_list = expanded_srcs
     dest_is_dir = dest.endswith("/") or len(src_list) > 1
     # Gate 1 wave 18 Q3: mounts under the build context, if any,
     # are excluded from directory copies (same rule as the probe
@@ -2746,6 +2813,11 @@ def _build_image_inner(task_dir: str, image_tag: str,
     workdir_unknown = (
         None if _base_wd["workdir"] is not None else _base_wd["source"])
     env: dict[str, str] = {}
+    # Dockerfile ARG defaults (build-time only): visible to RUN
+    # steps and to variable expansion in later instructions, with
+    # ENV taking precedence (Docker semantics); never stored in the
+    # image env, so probes do not see them.
+    build_args: dict[str, str] = {}
     instructions: list[list[str]] = []
     required_pytest = _required_pytest_version(task_dir)
     _IMAGES[image_tag] = {"root": built, "workdir": workdir,
@@ -2762,7 +2834,7 @@ def _build_image_inner(task_dir: str, image_tag: str,
                f"({_base_wd['source']})")
     try:
         _mount_devs(built)
-        full_env = _env_for(image_tag)
+        full_env = {**build_args, **_env_for(image_tag)}
         for instr, args in _parse_dockerfile(dockerfile):
             instructions.append([instr, args])
             if instr == "FROM":
@@ -2793,16 +2865,22 @@ def _build_image_inner(task_dir: str, image_tag: str,
                 else:
                     workdir = resolved
                     _IMAGES[image_tag]["workdir"] = workdir
-                    full_env = _env_for(image_tag)
+                    full_env = {**build_args, **_env_for(image_tag)}
                     log.append(f"WORKDIR {workdir}")
+            elif instr == "ARG":
+                new_args = _parse_arg_args(args, build_args)
+                build_args.update(new_args)
+                full_env = {**build_args, **_env_for(image_tag)}
+                log.append(f"ARG {sorted(new_args)}")
             elif instr == "ENV":
                 new = _parse_env_args(args, {**full_env, **env})
                 env.update(new)
                 _IMAGES[image_tag]["env"] = env
-                full_env = _env_for(image_tag)
+                full_env = {**build_args, **_env_for(image_tag)}
                 log.append(f"ENV {sorted(new)}")
             elif instr == "COPY":
-                _apply_copy(task_dir, built, workdir, args)
+                _apply_copy(task_dir, built, workdir,
+                            _expand_env(args, {**build_args, **env}))
                 log.append(f"COPY {args}")
             elif instr == "RUN":
                 log.append(f"RUN {args}")

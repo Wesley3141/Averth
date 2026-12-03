@@ -34125,3 +34125,67 @@ class TestGate1Wave41(unittest.TestCase):
         self.assertIsNone(raised, raised)
         self.assertIsNotNone(out)
 
+
+
+class TestDockerfileArgAndCopyGlob(unittest.TestCase):
+    """ARG instruction support and COPY glob expansion in the
+    chroot builder (2026-12-02 v1 re-run findings: bn-fit-modify
+    crashed the build with "unsupported Dockerfile instruction:
+    ARG ..." and mahjong-winninghand with "COPY source does not
+    exist: 'protected/*.json'" — both are ordinary Docker
+    constructs, so both tasks were unauditable)."""
+
+    def test_parse_arg_args_forms(self):
+        self.assertEqual(
+            chroot_runner._parse_arg_args(
+                "BN_URL=https://example.com/data.csv", {}),
+            {"BN_URL": "https://example.com/data.csv"})
+        self.assertEqual(
+            chroot_runner._parse_arg_args("NO_DEFAULT", {}),
+            {"NO_DEFAULT": ""})
+        self.assertEqual(
+            chroot_runner._parse_arg_args('QUOTED="a b=c"', {}),
+            {"QUOTED": "a b=c"})
+        self.assertEqual(
+            chroot_runner._parse_arg_args("A=1 B=$A-x", {}),
+            {"A": "1", "B": "1-x"})
+        self.assertEqual(
+            chroot_runner._parse_arg_args("A B=2", {}),
+            {"A": "", "B": "2"})
+
+    def test_parse_arg_args_rejects_bad_names(self):
+        with self.assertRaises(chroot_runner.RunnerError):
+            chroot_runner._parse_arg_args("1BAD=1", {})
+        with self.assertRaises(chroot_runner.RunnerError):
+            chroot_runner._parse_arg_args("", {})
+
+    def _copy_fixture(self):
+        task = tempfile.mkdtemp(prefix="ggate-copy-task-")
+        root = tempfile.mkdtemp(prefix="ggate-copy-root-")
+        self.addCleanup(shutil.rmtree, task, True)
+        self.addCleanup(shutil.rmtree, root, True)
+        os.makedirs(os.path.join(task, "protected"))
+        for name in ("hand_001.json", "hand_002.json", "notes.txt"):
+            with open(os.path.join(task, "protected", name), "w") as f:
+                f.write(name)
+        return task, root
+
+    def test_copy_glob_expands_matches_only(self):
+        task, root = self._copy_fixture()
+        chroot_runner._apply_copy(task, root, "/app",
+                                  "protected/*.json /app/")
+        self.assertEqual(
+            sorted(os.listdir(os.path.join(root, "app"))),
+            ["hand_001.json", "hand_002.json"])
+
+    def test_copy_glob_no_match_is_build_error(self):
+        task, root = self._copy_fixture()
+        with self.assertRaises(chroot_runner.RunnerError):
+            chroot_runner._apply_copy(task, root, "/app",
+                                      "protected/*.csv /app/")
+
+    def test_copy_glob_escape_rejected(self):
+        task, root = self._copy_fixture()
+        with self.assertRaises(chroot_runner.RunnerError):
+            chroot_runner._apply_copy(task, root, "/app",
+                                      "../*.json /app/")
