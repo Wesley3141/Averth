@@ -166,8 +166,11 @@ chroot, so a malicious task compromises the host.
 FAIL (5 of 8 reviewers passed it, 3 failed it), so four known FAIL
 drivers are still present — fingerprint-horizon blindness; late
 entries mishandled; findings retry laundering; stub coverage label
-flip. The `--backend docker` option is untested; only the chroot
-backend has been exercised. In its launch audit batch 13 of 30
+flip. The `--backend docker` option is experimental. Targeted task
+audits have run on Docker 28.3.2 (Linux/arm64); Docker no-op validation
+now distinguishes oracle-added paths from starter files changed in
+place. The backend does not replay task data-generation steps, so the
+chroot backend remains supported. In its launch audit batch 13 of 30
 tasks produced no substantive report (17 did); of 31 raw findings,
 8 were confirmed (3 high-severity) and 23 rejected — false alarms about 3
 in 4 — and the false-alarm kill ruling is still pending (under one

@@ -26,9 +26,10 @@ dependency, not stdlib-only — the CLI is not stdlib-only. When
 PyYAML is absent, spec alignment is skipped with an explicit
 reason, never silently.
 
-Execution backend: chroot (default). Docker is retained as an
-explicitly separate backend (--backend docker) but is UNTESTED on
-this VM and must be re-validated before any Docker-backed audit.
+Execution backend: chroot (default). Docker is an experimental,
+explicit backend (--backend docker); it has been exercised in
+targeted audits, but task data-generation steps are not replayed by
+that backend and the chroot backend remains the supported path.
 
 Usage:
   averth grade audit <task-dir> --out <out-dir>
@@ -4526,6 +4527,12 @@ def _validate_touched_return(raw: object, what: str
         problems.append(f"{what} touched files is not a list of str")
     if not isinstance(meta, dict):
         problems.append(f"{what} metadata is not a dict")
+    elif "oracle_added_paths" in meta and (
+            not isinstance(meta["oracle_added_paths"], list)
+            or not all(isinstance(p, str)
+                       for p in meta["oracle_added_paths"])):
+        problems.append(
+            f"{what} oracle_added_paths is not a list of str")
     if not problems:
         bad = (_non_json_serializable_paths(touched)
                + _non_json_serializable_paths(meta))
@@ -5140,6 +5147,7 @@ def _audit_task_impl(task_dir: str, out_dir: str, timeout_s: int,
     touched_meta: dict = {}
     stub_result = None
     stub_changed: list[str] = []
+    touched_detection_validated = not report["has_oracle"]
     if report["has_oracle"]:
         phase["current"] = "touched_detection"
         _progress_print(f"[{task_name}] detecting oracle-touched files ...", flush=True)
@@ -5156,6 +5164,18 @@ def _audit_task_impl(task_dir: str, out_dir: str, timeout_s: int,
                 _touched_raw, "solution_touched_files")
         report["stub_touched_files"] = touched
         report["stub_touched_meta"] = touched_meta
+        touched_detection_validated = touched_meta.get("oracle_ok") is True
+        if "oracle_diff_returncode" in touched_meta:
+            touched_detection_validated = (
+                touched_detection_validated
+                and type(touched_meta["oracle_diff_returncode"]) is int
+                and touched_meta["oracle_diff_returncode"] == 0
+            )
+        if not touched_detection_validated:
+            report["notes"].append(
+                "no-op state validation: oracle-touched paths could not "
+                "be validated; no-op negative controls are inconclusive."
+            )
         if _touched_problems:
             report["skipped"].append(
                 "stub probe: touched-file detection returned a "
@@ -5170,16 +5190,28 @@ def _audit_task_impl(task_dir: str, out_dir: str, timeout_s: int,
                 "the diff of a failed oracle is not a solution's outputs."
             )
 
+    # Docker distinguishes files added by the oracle from files changed
+    # in the task image. Changed paths can legitimately exist in a fresh
+    # no-op container (for example, an agent edits a starter file in
+    # place), so only oracle-added paths are expected to be absent there.
+    # The chroot backend has no added-vs-changed split and retains the
+    # historical touched-path check.
+    noop_expected_absent = touched
+    if "oracle_added_paths" in touched_meta:
+        noop_expected_absent = touched_meta["oracle_added_paths"]
+
     phase["current"] = "noop"
     for i in range(1, 3):
         noop_results.append(run_probe("noop", probes.noop_cmd(), i,
-                                      expect_absent=touched or None))
+                                      expect_absent=noop_expected_absent or None))
     # Gate 1 wave 23 (agent review 1, observation G9): the gate
     # requires state_validated to BE True, not merely truthy — a
     # non-bool truthy value like "yes" used to satisfy it. A
     # boolean gate must not accept a string as validation.
-    noop_validated = all(r.get("state_validated") is True
-                         for r in noop_results)
+    noop_validated = (
+        touched_detection_validated
+        and all(r.get("state_validated") is True for r in noop_results)
+    )
     # Validation evidence passed through to the check (Gate 1 re-run
     # Q3): the check itself now gates on noop_validated, and the
     # report records the per-run evidence.
@@ -11572,7 +11604,7 @@ def main(argv: list[str] | None = None) -> int:
     p_audit.add_argument("--backend", choices=["docker", "chroot"],
                          default="chroot",
                          help="execution backend (default chroot; "
-                         "docker is untested on this VM)")
+                         "docker is experimental; no data-generation replay)")
 
     p_all = sub.add_parser("audit-all", help="audit several tasks")
     p_all.add_argument(
@@ -11595,7 +11627,7 @@ def main(argv: list[str] | None = None) -> int:
     p_all.add_argument("--backend", choices=["docker", "chroot"],
                        default="chroot",
                        help="execution backend (default chroot; "
-                       "docker is untested on this VM)")
+                       "docker is experimental; no data-generation replay)")
 
     p_adj = sub.add_parser("adjudicate",
                            help="apply human adjudication to a report.json")

@@ -4,13 +4,11 @@ The CLI never modifies the task directory. It mounts the task read-only at
 /ggate-task and the task's tests read-only at /tests, runs one fresh
 container per probe, and parses pytest output into per-test verdicts.
 
-NOTE (2026-11-15, Gate 1): Docker container execution is blocked on
-this VM, so the approved backend is the chroot runner
-(chroot_runner.py). This module is retained as an explicitly separate
-Docker backend; its staging/JUnit/timeout fixes below mirror the
-chroot backend's, but the Docker path is UNTESTED on this VM (the
-daemon cannot start containers here) and must be re-validated before
-any Docker-backed audit.
+NOTE (2026-11-15, Gate 1): Docker is a separate, experimental backend.
+It has been exercised in targeted container audits, but the chroot
+backend remains the supported path. Docker's `diff` distinguishes paths
+added by the oracle from paths changed in the task image; only added
+paths are expected to be absent from a fresh no-op container.
 
 A probe result is one of:
   PASSED / FAILED / ERROR / SKIPPED / XFAIL / XPASS (per test)
@@ -2236,6 +2234,39 @@ def _test_file_hashes(task_dir: str) -> dict[str, str]:
     return out
 
 
+def _parse_docker_diff(output: str) -> tuple[list[str], list[str]]:
+    """Return (oracle-touched paths, paths added by the oracle).
+
+    Docker reports both files and directories in `docker diff`. `C`
+    means a path already in the task image changed in the oracle
+    container; it must remain available in a fresh no-op container
+    because it is part of the task's starting state. `A` means the
+    oracle added the path to its container. Keep both kinds as stub
+    targets, but use only additions for the no-op absence check.
+    Generated Python caches and read-only task mounts are not solution
+    outputs and stay excluded.
+    """
+    touched: list[str] = []
+    added: list[str] = []
+    skip_prefixes = (
+        "/tests", "/ggate-task",
+        "/proc", "/sys", "/dev", "/root/.cache", "/root/.pytest_cache",
+    )
+    for line in output.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            continue
+        kind, path = parts
+        if kind not in ("A", "C") or _is_skipped_path(path, skip_prefixes):
+            continue
+        if "__pycache__" in path or path.endswith(".pyc") or path.endswith("/"):
+            continue
+        touched.append(path)
+        if kind == "A":
+            added.append(path)
+    return sorted(set(touched)), sorted(set(added))
+
+
 def _docker_run(
     image_tag: str,
     task_dir: str,
@@ -2271,8 +2302,8 @@ def _docker_run(
     # argv element; an over-long one (e.g. a joined expect-absent
     # precheck or stub mutation for a 1,500-file touched list)
     # fails closed here as RunnerError instead of a bare OSError
-    # from subprocess. The Docker backend is untested on this VM,
-    # so this is a guard, not a rework of the backend.
+    # from subprocess. This bound is retained for the experimental
+    # backend.
     _check_argv_lengths(cmd, f"docker run {image_tag}")
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
@@ -2393,11 +2424,11 @@ def run_pytest(image_tag: str, task_dir: str, setup_cmd: str,
     of data-generation commands, when the task has any) before
     pytest; "frozen" does not, testing determinism on equivalent
     inputs. The native preparation replay is implemented in the
-    CHROOT backend only. This Docker backend is UNTESTED on this VM,
-    and a native-mode probe on a data-regenerating task would
-    silently run frozen — so it raises RunnerError instead of
-    running (fail closed). Frozen mode, and native mode on a task
-    with no data-generation commands, are identical here and proceed.
+    CHROOT backend only. A native-mode probe on a data-regenerating
+    task would silently run frozen, so this backend raises
+    RunnerError instead of running (fail closed). Frozen mode, and
+    native mode on a task with no data-generation commands, are
+    identical here and proceed.
     """
     if grading_mode not in ("native", "frozen"):
         raise ValueError(
@@ -2419,8 +2450,7 @@ def run_pytest(image_tag: str, task_dir: str, setup_cmd: str,
             for p in expect_absent
         )
         precheck = checks + " "
-        # Wave 15 / Fix 1 guard (Docker backend, untested on this
-        # VM — fail closed, do not rework): a joined precheck over
+        # Wave 15 / Fix 1 guard: a joined precheck over
         # the safe bound cannot be exec'd (MAX_ARG_STRLEN 131,072;
         # dna-assembly's 1,549-path list joins to 193,264 bytes),
         # so refuse explicitly instead of letting Popen/Docker
@@ -2571,14 +2601,15 @@ def solution_touched_files(image_tag: str, task_dir: str,
                            timeout_s: int) -> tuple[list[str], dict]:
     """List files the oracle solution creates or modifies, via docker diff.
 
-    Returns (touched, meta) where meta records the oracle exit code
-    and whether the oracle succeeded (Gate 1 Q7: never inspect the
-    diff of a failed oracle). The container name is unique per call
-    (the old fixed name was unsafe for concurrent audits). Prefix
-    filtering is path-component-aware. The skip list is deliberately
-    narrow (inputs, caches, /proc, /sys, /dev only): a legitimate
-    deliverable under /tmp, /var, /usr or /etc must NOT be silently
-    excluded (Gate 1 Q7).
+    Returns (touched, meta) where meta records the oracle exit code,
+    whether the oracle succeeded (Gate 1 Q7: never inspect the diff
+    of a failed oracle), and `oracle_added_paths` for paths absent from
+    the task image. The container name is unique per call (the old
+    fixed name was unsafe for concurrent audits). Prefix filtering is
+    path-component-aware. The skip list is deliberately narrow
+    (inputs, caches, /proc, /sys, /dev only): a legitimate deliverable
+    under /tmp, /var, /usr or /etc must NOT be silently excluded
+    (Gate 1 Q7).
     """
     name = f"ggate-diff-{uuid.uuid4().hex[:12]}"
     subprocess.run(["docker", "rm", "-f", name], capture_output=True)
@@ -2590,28 +2621,21 @@ def solution_touched_files(image_tag: str, task_dir: str,
         meta: dict = {"oracle_returncode": rc, "oracle_ok": rc == 0}
         if rc != 0:
             return [], meta
-        proc = subprocess.run(
-            ["docker", "diff", name], capture_output=True, text=True, timeout=120
-        )
-        touched = []
-        skip_prefixes = (
-            "/tests", "/ggate-task",
-            "/proc", "/sys", "/dev", "/root/.cache", "/root/.pytest_cache",
-        )
-        for line in proc.stdout.splitlines():
-            parts = line.split(None, 1)
-            if len(parts) != 2:
-                continue
-            kind, path = parts
-            if kind not in ("A", "C"):
-                continue
-            if _is_skipped_path(path, skip_prefixes):
-                continue
-            if "__pycache__" in path or path.endswith(".pyc"):
-                continue
-            if path.endswith("/"):
-                continue
-            touched.append(path)
+        try:
+            proc = subprocess.run(
+                ["docker", "diff", name], capture_output=True, text=True,
+                timeout=120,
+            )
+        except Exception as exc:  # noqa: BLE001 - record failed detection
+            meta["oracle_diff_returncode"] = None
+            meta["oracle_diff_error"] = str(exc)[:1000]
+            return [], meta
+        meta["oracle_diff_returncode"] = proc.returncode
+        if proc.returncode != 0:
+            meta["oracle_diff_error"] = proc.stderr[-1000:]
+            return [], meta
+        touched, added = _parse_docker_diff(proc.stdout)
+        meta["oracle_added_paths"] = added
         return touched, meta
     finally:
         subprocess.run(["docker", "rm", "-f", name], capture_output=True)

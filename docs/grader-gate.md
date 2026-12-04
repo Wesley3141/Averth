@@ -205,11 +205,13 @@ averth grade audit /path/to/my-task --out /tmp/ggate-my-task
   code (`averth/grader/chroot_runner.py`) with no option to point
   it elsewhere. On the build machine it lives at
   `/home/hatch/ggate-chroot-base`.
-- The `--backend docker` option exists but is UNTESTED on the build
-  machine and must be re-validated before any Docker-backed audit.
-  "Backend" here means the way audits run: chroot (the isolated
-  folder) or Docker (containers). Only the chroot way has actually
-  been exercised.
+- The `--backend docker` option is experimental. It has been exercised
+  on Docker 28.3.2 (Linux/arm64) with targeted benchmark tasks, but the
+  chroot backend remains supported. Docker does not replay declared task
+  data-generation steps, and native-mode audits fail closed when a task
+  declares them. Its no-op check compares paths added by the reference
+  solution against a fresh container; paths changed in place are kept as
+  stub targets but may already exist in the task's starting image.
 
 ### Getting a base system image (`fetch_image.py`)
 
@@ -365,10 +367,11 @@ not a claim about any customer or production system.
   Findings are raw instrument output until adjudicated; confirmed
   counts use independently checked defect kinds, counted once per
   kind, not once per finding.
-- **Docker backend untested.** The chroot backend is the default
-  and the only one exercised on the build VM. `--backend docker`
-  is retained but UNTESTED there and must be re-validated before
-  any Docker-backed audit.
+- **Docker backend is experimental.** The chroot backend is the
+  default and supported path. Docker has run targeted audits on
+  Docker 28.3.2 (Linux/arm64), but declared data-generation steps
+  are not replayed there; tasks using them fail closed. Treat Docker
+  results as scoped to the tested task and environment.
 - **Chroot backend requirements.** Audits run in a chroot — an
   isolated folder that acts like a separate mini-computer — built
   from a Terminal-Bench base rootfs (a ready-made copy of that
