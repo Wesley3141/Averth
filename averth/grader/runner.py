@@ -2026,6 +2026,11 @@ def base_probe_result(setup_cmd: str) -> dict:
         "stub_snapshot_mismatch": False,
         "stub_oracle_rc": None, "stub_mutation_rc": None,
         "stub_kind": None,
+        "variant_applied": None, "variant_changed_files": [],
+        "variant_fallback_files": [], "variant_family": None,
+        "variant_mutation_rc": None,
+        "variant_snapshot_changed_files": [],
+        "variant_snapshot_mismatch": False,
         "metadata_changed_dirs": [], "metadata_invalidated": None,
         "metadata_oracle_rc": None, "metadata_mutation_rc": None,
         "metadata_getfacl_rc": None,
@@ -2470,6 +2475,41 @@ def _parse_stub_stage_markers(setup_output: str) -> tuple[int | None, int | None
     return _rc("GGATE_ORACLE_RC"), _rc("GGATE_MUTATION_RC")
 
 
+def _parse_variant_markers(setup_output: str) -> tuple[
+        int | None, list[str], list[str], int | None]:
+    """Parse the variant probe's markers from the setup-stage
+    output (variant pass, 2026-12-03; mirrors _parse_stub_markers):
+    GGATE_VARIANT_APPLIED=<n> (files whose content actually
+    changed — summed across the byte-bounded mutation stages,
+    one echo per stage), GGATE_VARIANT_CHANGED:<path> (one line
+    per changed file), GGATE_VARIANT_FALLBACK:<path> (one line
+    per file mutated via the whitespace fallback), and
+    GGATE_VARIANT_RC=<n> (the mutation stages' checked exit
+    code: the first nonzero value wins, else the last value,
+    else None when the probe never reached a mutation stage).
+    A missing or malformed APPLIED marker returns None (an
+    INVALID probe, never a pass). As in _parse_stub_markers,
+    only markers after the last GGATE_ORACLE_RC line count —
+    no solution code runs after the oracle stage, so a task
+    solution cannot inflate the count by printing marker-like
+    strings during its own stage."""
+    oracle_marks = list(re.finditer(r"GGATE_ORACLE_RC=\d+", setup_output))
+    tail = (setup_output[oracle_marks[-1].end():]
+            if oracle_marks else setup_output)
+    matches = re.findall(r"GGATE_VARIANT_APPLIED=(\d+)", tail)
+    applied = sum(int(m) for m in matches) if matches else None
+    changed = re.findall(r"^GGATE_VARIANT_CHANGED:(.+)$", tail,
+                         re.MULTILINE)
+    fallback = re.findall(r"^GGATE_VARIANT_FALLBACK:(.+)$", tail,
+                          re.MULTILINE)
+    rcs = [int(m) for m in re.findall(r"GGATE_VARIANT_RC=(\d+)", tail)]
+    mutation_rc = None
+    if rcs:
+        mutation_rc = next((v for v in rcs if v != 0), rcs[-1])
+    return (applied, [c.strip() for c in changed],
+            [c.strip() for c in fallback], mutation_rc)
+
+
 def _parse_meta_markers(setup_output: str) -> dict:
     """Parse the metadata stub probe's markers (Gate 1 re-run Q7):
     GGATE_META_ORACLE_RC / GGATE_META_MUTATION_RC (checked stages),
@@ -2637,10 +2677,16 @@ def run_pytest(image_tag: str, task_dir: str, setup_cmd: str,
     result["setup_log"] = setup_log
     truncated, changed = _parse_stub_markers(setup_log)
     oracle_rc, mutation_rc = _parse_stub_stage_markers(setup_log)
+    v_applied, v_changed, v_fallback, v_mutation_rc = \
+        _parse_variant_markers(setup_log)
     meta = _parse_meta_markers(setup_log)
     result.update({
         "stub_truncated": truncated, "stub_changed_files": changed,
         "stub_oracle_rc": oracle_rc, "stub_mutation_rc": mutation_rc,
+        "variant_applied": v_applied,
+        "variant_changed_files": v_changed,
+        "variant_fallback_files": v_fallback,
+        "variant_mutation_rc": v_mutation_rc,
         "stub_kind": ("metadata"
                       if meta["metadata_changed_dirs"]
                       or meta["metadata_oracle_rc"] is not None

@@ -61,6 +61,7 @@ from . import checks
 from . import chroot_runner
 from . import probes
 from . import runner
+from . import variants
 from .select_tasks import SELECTED_10
 
 # Execution backend: chroot_runner (default, parent-directed) or
@@ -1171,7 +1172,7 @@ def _mode_matching_runs(runs: list, expected_mode: str) -> list:
 
 
 def audit_task(task_dir: str, out_dir: str, timeout_s: int = 600,
-               oracle_runs: int = 3) -> dict:
+               oracle_runs: int = 3, variant_pass: bool = False) -> dict:
     """Audit one task directory and return the report dict.
 
     Wave 15 / Fix 2: the probe/check phase is wrapped so an
@@ -1219,7 +1220,8 @@ def audit_task(task_dir: str, out_dir: str, timeout_s: int = 600,
     phase = {"current": "init"}
     try:
         return _audit_task_impl(task_dir, out_dir, timeout_s, oracle_runs,
-                                report, task_out, phase)
+                                report, task_out, phase,
+                                variant_pass=variant_pass)
     except Exception as exc:  # noqa: BLE001 - crash path, see docstring
         # Gate 1 wave 24: str()/repr() of the exception itself can
         # raise (an executor-raised exception with a hostile
@@ -2689,7 +2691,7 @@ _W36_MISSING = object()
 # only the lone shape is diverted.
 _RESERVED_FIELD_NAMES = frozenset({
     "probe_results", "check_outcomes", "findings",
-    "stub_coverage", "stub_touched_files",
+    "stub_coverage", "stub_touched_files", "variant_families",
     "metadata_touched_dirs", "assessed_exceptions",
     "audit_crashed", "adjudication", "task",
     "noop_validation", "environment", "crash", "counts",
@@ -4545,7 +4547,7 @@ def _validate_touched_return(raw: object, what: str
 
 def _audit_task_impl(task_dir: str, out_dir: str, timeout_s: int,
                      oracle_runs: int, report: dict, task_out: str,
-                     phase: dict) -> dict:
+                     phase: dict, variant_pass: bool = False) -> dict:
     """The audit body (called by audit_task inside the crash
     wrapper). report/task_out are created by the caller; phase is
     a {"current": str} holder updated as the audit proceeds so a
@@ -4567,6 +4569,12 @@ def _audit_task_impl(task_dir: str, out_dir: str, timeout_s: int,
                       "negative_controls", "shortcut_resistance",
                       "hardcoding_surface", "spec_alignment")
         }
+        if variant_pass:
+            # Variant pass (2026-12-03): recorded only when the
+            # pass was requested, so a default report is
+            # byte-identical to the pre-variant report shape.
+            report["check_outcomes"]["variant_resistance"] = {
+                "outcome": "NOT_APPLICABLE", "reason": "no tests"}
         report["stub_coverage"] = {
             "content_mutation_coverage": "none",
             "metadata_mutation_coverage": "none",
@@ -4689,6 +4697,9 @@ def _audit_task_impl(task_dir: str, out_dir: str, timeout_s: int,
             for c in ("determinism", "reference_acceptance",
                       "negative_controls", "shortcut_resistance")
         }
+        if variant_pass:
+            report["check_outcomes"]["variant_resistance"] = {
+                "outcome": "INCONCLUSIVE", "reason": bad_fidelity}
         report["stub_coverage"] = {
             "content_mutation_coverage": "none",
             "metadata_mutation_coverage": "none",
@@ -5629,6 +5640,64 @@ def _audit_task_impl(task_dir: str, out_dir: str, timeout_s: int,
         stub_coverage["noncoverage_reason"] = (
             "no oracle-touched files detected")
 
+    # ---- variant probes (opt-in variant pass, 2026-12-03) ----
+    # One probe per applicable mutation family (variants.py):
+    # replay the oracle, then mutate EVERY oracle-touched file
+    # with the family's deterministic mutation (files the family
+    # does not specifically cover take the whitespace fallback),
+    # so the submission stays substantively wrong while differing
+    # from the exact gutted case the stub probe presents. Same
+    # gating as the stub probe: oracle present, touched
+    # detection OK, non-empty touched set. The probes run only
+    # when the pass was requested (--variants); a default audit
+    # is unchanged.
+    variant_runs: dict[str, list[dict]] = {}
+    if variant_pass:
+        phase["current"] = "variants"
+        report["notes"].append(
+            "variant pass enabled (--variants): deterministic "
+            "close variants of the gutted submission were graded "
+            "as extra probes and reported as the "
+            "variant_resistance check")
+        report["variant_families"] = {}
+        if report["has_oracle"] and touched_meta.get("oracle_ok") \
+                and touched:
+            if EXECUTOR is chroot_runner:
+                chroot_runner.set_stub_snapshot_files(
+                    test_image, touched)
+            for family_id in variants.VARIANT_FAMILIES:
+                if not variants.family_applies(family_id, touched):
+                    continue
+                if EXECUTOR is chroot_runner:
+                    v_result = run_probe(
+                        f"variant-{family_id}",
+                        variants.variant_cmd(family_id, touched), 1,
+                        setup_stages=[probes.stub_oracle_stage_cmd()]
+                        + variants.variant_mutation_stage_cmds(
+                            family_id, touched))
+                else:
+                    v_result = run_probe(
+                        f"variant-{family_id}",
+                        variants.variant_cmd(family_id, touched), 1)
+                if isinstance(v_result, dict):
+                    v_result["variant_family"] = family_id
+                    _stored = report["probe_results"].get(
+                        f"variant-{family_id}_1")
+                    if isinstance(_stored, dict):
+                        _stored["variant_family"] = family_id
+                    report["variant_families"][family_id] = {
+                        "applied": v_result.get("variant_applied"),
+                        "changed_files": v_result.get(
+                            "variant_changed_files"),
+                        "fallback_files": v_result.get(
+                            "variant_fallback_files"),
+                    }
+                variant_runs.setdefault(family_id, []).append(v_result)
+        else:
+            report["skipped"].append(
+                "variant pass: no oracle or no oracle-touched "
+                "files detected; variant probes not applicable.")
+
     # ---- checks (validity-gated; see checks.py) ----
     phase["current"] = "checks"
     _write_heartbeat(task_out, "checks")
@@ -5817,6 +5886,24 @@ def _audit_task_impl(task_dir: str, out_dir: str, timeout_s: int,
 
     _record_check("shortcut_resistance", stub, ref_mode)
     report["stub_coverage"]["grading_mode"] = ref_mode
+
+    if variant_pass:
+        # Variant pass (2026-12-03): same wave-17 fail-closed
+        # gate as negative_controls / shortcut_resistance — a
+        # probe environment that cannot be verified sound makes
+        # the variant check INCONCLUSIVE with empty findings,
+        # never COMPLETED.
+        if _fail_closed:
+            variant_result = {"outcome": "INCONCLUSIVE",
+                              "reason": _fc_reason, "findings": []}
+        else:
+            _variant_for_check = {
+                fid: _mode_matching_runs(runs, "native")
+                for fid, runs in variant_runs.items()
+            }
+            variant_result = checks.check_variant_probes(
+                _variant_for_check, touched)
+        _record_check("variant_resistance", variant_result, ref_mode)
 
     # ---- static flaggers (suspected only) ----
     phase["current"] = "static_flaggers"
@@ -6171,7 +6258,10 @@ def _family_expected_mode(family: str) -> str | None:
     """The grading mode a probe family runs in (Gate 1 wave 29,
     agent review 2 F5/F6/F7): native families run native; the
     frozen family runs frozen. Returns None for an unknown
-    family (no expectation to check)."""
+    family (no expectation to check). Variant pass (2026-12-03):
+    the dynamic "variant-<id>" families all run native."""
+    if family.startswith("variant-"):
+        return "native"
     return _FAMILY_EXPECTED_MODE.get(family)
 
 
@@ -6253,6 +6343,15 @@ def _probe_family(key: str) -> str | None:
         return "stub-meta"
     if key.startswith("stub_"):
         return "stub"
+    if key.startswith("variant-"):
+        # Variant pass (2026-12-03): probe keys are
+        # "variant-<family id>_<run>"; the family is the key
+        # minus its trailing _<digits> run suffix. A key with
+        # no well-formed run suffix is family-less.
+        base, sep, run_no = key.rpartition("_")
+        if sep and run_no.isdigit() and len(base) > len("variant-"):
+            return base
+        return None
     return None
 
 
@@ -6396,7 +6495,10 @@ def _runs_in_families(report: dict, families, valid_fn) -> list:
             continue
         if _modes_conflict(pr):
             continue
-        if pr.get("grading_mode", pr.get("mode")) != expected_mode[fam]:
+        _exp_mode = expected_mode.get(fam)
+        if _exp_mode is None and fam.startswith("variant-"):
+            _exp_mode = "native"
+        if pr.get("grading_mode", pr.get("mode")) != _exp_mode:
             continue
         out.append((k, pr))
     # Wave 28 (agent review 4 section 7 Findings B/C): sort by
@@ -6650,6 +6752,15 @@ def _check_evidence_complete(report: dict) -> bool:
     if outcomes.get("shortcut_resistance", {}).get("outcome") \
             == "COMPLETED":
         if len(_family_runs(report, "stub", "stub-meta")) < 1:
+            return False
+    if outcomes.get("variant_resistance", {}).get("outcome") \
+            == "COMPLETED":
+        # Variant pass (2026-12-03): >= 1 valid run in any
+        # variant family that actually ran.
+        _vfams = sorted({_probe_family(k) for k in _probe_keys
+                         if _probe_family(k) is not None
+                         and _probe_family(k).startswith("variant-")})
+        if not _vfams or len(_family_runs(report, *_vfams)) < 1:
             return False
     return True
 
@@ -7291,6 +7402,54 @@ def _check_evidence_consistent(report: dict) -> bool:
                             "pass_equivalent", [v])
                         for f in findings):
                     return False
+    if outcomes.get("variant_resistance", {}).get("outcome") \
+            == "COMPLETED":
+        # Variant pass (2026-12-03): mirror of the shortcut
+        # branch, with the check's own mutation-completeness
+        # predicate (checks._variant_run_mutation_complete):
+        # only a run whose mutation is proven complete can
+        # contradict the check — an incompletely mutated
+        # variant is not a wrong submission, so its passes are
+        # not observations the check must account for. The
+        # observation pattern follows the whole-suite rc, as in
+        # the check: rc=1 -> "pass_equivalent" (Level 1 class),
+        # rc=0 -> "pass_equivalent_suite" (whole-suite
+        # acceptance). Runs with any other rc produced no
+        # finding in the check and require none here.
+        try:
+            _touched_set = {
+                _safe_str(f) for f in
+                (_reserved_field(report, "stub_touched_files")
+                 or [])
+                if _safe_isinstance(f, str)}
+        except Exception:
+            _touched_set = set()
+        _vfams = sorted({fam for fam in
+                         (_probe_family(k) for k in
+                          list(dict.keys(probes)))
+                         if fam is not None
+                         and fam.startswith("variant-")})
+        if _vfams:
+            valid = _family_runs(report, *_vfams)
+            for k, r in valid:
+                fam = _probe_family(k)
+                if not checks._variant_run_mutation_complete(
+                        r, _touched_set):
+                    continue
+                _rc = checks._whole_suite_rc(r)
+                if _rc == 1:
+                    _pattern = "pass_equivalent"
+                elif _rc == 0:
+                    _pattern = "pass_equivalent_suite"
+                else:
+                    continue
+                for test, v in (r.get("verdicts") or {}).items():
+                    if v in pass_equiv and not any(
+                            _finding_accounts_for(
+                                f, "variant_resistance", fam, test,
+                                _pattern, [v])
+                            for f in findings):
+                        return False
     return True
 
 
@@ -7360,7 +7519,10 @@ def _probe_inventories_consistent(report: dict) -> bool:
             continue
         if not _probe_state_valid(r):
             continue
-        if r.get("grading_mode", r.get("mode")) != expected_mode[fam]:
+        _exp_mode = expected_mode.get(fam)
+        if _exp_mode is None and fam.startswith("variant-"):
+            _exp_mode = "native"
+        if r.get("grading_mode", r.get("mode")) != _exp_mode:
             continue
         by_family.setdefault(fam, []).append(r)
     for runs in by_family.values():
@@ -7529,8 +7691,7 @@ def _family_collected_judged(report: dict, families) -> tuple[set, set]:
                      "stub": "native", "stub-meta": "native",
                      "oracle-frozen": "frozen"}
     collected: set[str] = set()
-    judged: set[str] = set()
-    # Wave 28 (agent review 1 N6): guarded container read,
+    judged: set[str] = set()    # Wave 28 (agent review 1 N6): guarded container read,
     # mirroring _coverage_exception_evidence — probe_results may
     # be a hostile dict subclass; an unreadable container
     # collects and judges nothing (fail closed, empty sets).
@@ -7563,7 +7724,12 @@ def _family_collected_judged(report: dict, families) -> tuple[set, set]:
             continue
         if not _probe_state_valid(r):
             continue
-        if r.get("grading_mode", r.get("mode")) != expected_mode[fam]:
+        # Variant pass (2026-12-03): variant families are
+        # dynamic ("variant-<id>") and all run native.
+        _exp_mode = expected_mode.get(fam)
+        if _exp_mode is None and fam.startswith("variant-"):
+            _exp_mode = "native"
+        if r.get("grading_mode", r.get("mode")) != _exp_mode:
             continue
         ids = r.get("test_ids")
         if isinstance(ids, list):
@@ -7688,6 +7854,17 @@ def _check_family_groups(report: dict) -> dict:
     if outcomes.get("shortcut_resistance", {}).get("outcome") \
             == "COMPLETED":
         groups["shortcut_resistance"] = ("stub", "stub-meta")
+    if outcomes.get("variant_resistance", {}).get("outcome") \
+            == "COMPLETED":
+        # Variant pass (2026-12-03): the group is every variant
+        # family actually present in the probe results — the
+        # family set is task-dependent (only applicable families
+        # run), unlike the fixed groups above.
+        _vfams = sorted({_probe_family(k) for k in _probe_keys
+                         if _probe_family(k) is not None
+                         and _probe_family(k).startswith("variant-")})
+        if _vfams:
+            groups["variant_resistance"] = tuple(_vfams)
     return groups
 
 
@@ -11573,6 +11750,13 @@ def main(argv: list[str] | None = None) -> int:
                          default="chroot",
                          help="execution backend (default chroot; "
                          "docker is untested on this VM)")
+    p_audit.add_argument(
+        "--variants", action="store_true",
+        help="also run the variant pass: deterministic close "
+             "variants of the gutted submission (whitespace, "
+             "comment-only, bare pass/None, empty JSON, CRLF/BOM, "
+             "renamed path) are graded as extra probes and "
+             "reported as the variant_resistance check")
 
     p_all = sub.add_parser("audit-all", help="audit several tasks")
     p_all.add_argument(
@@ -11596,6 +11780,10 @@ def main(argv: list[str] | None = None) -> int:
                        default="chroot",
                        help="execution backend (default chroot; "
                        "docker is untested on this VM)")
+    p_all.add_argument(
+        "--variants", action="store_true",
+        help="also run the variant pass on every task (see "
+             "audit --variants)")
 
     p_adj = sub.add_parser("adjudicate",
                            help="apply human adjudication to a report.json")
@@ -11891,8 +12079,12 @@ def main(argv: list[str] | None = None) -> int:
         # unchanged. This cannot catch a SIGKILL/OOM kill: no
         # Python handler runs then, and the death stays silent.
         try:
-            rep = audit_task(args.task_dir, args.out, args.timeout,
-                             args.oracle_runs)
+            if args.variants:
+                rep = audit_task(args.task_dir, args.out, args.timeout,
+                                 args.oracle_runs, variant_pass=True)
+            else:
+                rep = audit_task(args.task_dir, args.out, args.timeout,
+                                 args.oracle_runs)
         except OSError as exc:
             return _clean_error(f"audit failed: {exc}")
         except BaseException as exc:
@@ -11924,7 +12116,12 @@ def main(argv: list[str] | None = None) -> int:
             _progress_print(f"averth grade: warning: {_stale_note}",
                             file=sys.stderr, flush=True)
         try:
-            rep = audit_task(task_dir, args.out, args.timeout, args.oracle_runs)
+            if args.variants:
+                rep = audit_task(task_dir, args.out, args.timeout,
+                                 args.oracle_runs, variant_pass=True)
+            else:
+                rep = audit_task(task_dir, args.out, args.timeout,
+                                 args.oracle_runs)
             summary[name] = rep["counts"]
             if rep.get("audit_crashed"):
                 # A crashed task writes a partial report.json (so

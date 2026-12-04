@@ -57,6 +57,7 @@ completion.
 | `shortcut_resistance` | Runs stub probes (trivial submissions that should fail) and checks the grader rejects them. |
 | `hardcoding_surface` | Reads the test code without running it, looking for answers written into the tests. Outcome is `suspected` only, never confirmed. |
 | `spec_alignment` | Checks whether the tests match what the task actually asks for. Flags are `suspected`; a human confirms each flag. Needs PyYAML; skipped with an explicit reason when it is absent. |
+| `variant_resistance` | Opt-in only (`--variants` on `audit` / `audit-all`; not one of the six default checks). Runs deterministic close variants of the stub submission — whitespace-only, single-newline, CRLF, BOM, comment-only, bare `pass`/`None`, `null`, empty JSON object/array, and the correct content moved to a sibling path — and checks the grader rejects them too. A grader that blocks the exact gutted submission but accepts a close variant is flagged (suspected, like the stub findings). No LLMs and no randomness: the mutations are mechanical and every mutated file is verified before a verdict counts as evidence. |
 
 ## Install
 

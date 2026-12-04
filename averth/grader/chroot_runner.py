@@ -103,6 +103,7 @@ from .runner import (
     _parse_meta_markers,
     _parse_stub_markers,
     _parse_stub_stage_markers,
+    _parse_variant_markers,
     _test_file_hashes,
     base_probe_result,
     check_inventory,
@@ -1316,10 +1317,16 @@ def run_pytest(image_tag: str, task_dir: str, setup_cmd: str,
         result["setup_stage_returncodes"] = stage_rcs
         truncated, changed = _parse_stub_markers(setup_out)
         oracle_rc, mutation_rc = _parse_stub_stage_markers(setup_out)
+        v_applied, v_changed, v_fallback, v_mutation_rc = \
+            _parse_variant_markers(setup_out)
         meta = _parse_meta_markers(setup_out)
         result.update({
             "stub_truncated": truncated, "stub_changed_files": changed,
             "stub_oracle_rc": oracle_rc, "stub_mutation_rc": mutation_rc,
+            "variant_applied": v_applied,
+            "variant_changed_files": v_changed,
+            "variant_fallback_files": v_fallback,
+            "variant_mutation_rc": v_mutation_rc,
             "stub_kind": ("metadata"
                           if meta["metadata_changed_dirs"]
                           or meta["metadata_oracle_rc"] is not None
@@ -1361,6 +1368,18 @@ def run_pytest(image_tag: str, task_dir: str, setup_cmd: str,
             "stub_snapshot_changed_files": snapshot_changed,
             "stub_snapshot_mismatch": sorted(changed) != snapshot_changed
             if result["stub_kind"] == "content" else False,
+            # Variant pass (2026-12-03): the same mid-vs-final
+            # snapshot cross-checks the variant mutation — the
+            # files whose content (or presence, for the rename
+            # family) differs after the mutation stages must be
+            # exactly the files the variant markers claim
+            # changed. Only meaningful on a variant probe (the
+            # APPLIED marker present); other probes record no
+            # mismatch.
+            "variant_snapshot_changed_files": snapshot_changed,
+            "variant_snapshot_mismatch":
+            sorted(v_changed) != snapshot_changed
+            if v_applied is not None else False,
         })
         # Native grader preparation (Gate 1 round-4 Q6B, round-5
         # Q6): in native-fidelity mode, replay EVERY data-generation

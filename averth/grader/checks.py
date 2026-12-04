@@ -712,6 +712,37 @@ def canonical_finding_details(check: str, test: str, pattern: str,
                     "only — confirm by establishing that the specific "
                     "tested requirement was violated by the gutted "
                     "solution (adjudication)."]
+    if check == "variant_resistance" and pattern in (
+            "pass_equivalent", "pass_equivalent_suite"):
+        # Variant pass (2026-12-03): the observation family is
+        # "variant-<family id>" (see variants.py). The detail
+        # names the mutation family so a finding is attributable
+        # to the exact close variant that passed.
+        verb = "XPASSed (non-strict xfail: the test unexpectedly " \
+            "passed)" if "XPASS" in verdicts else "PASSED"
+        label = family[len("variant-"):] \
+            if family.startswith("variant-") else family
+        if pattern == "pass_equivalent":
+            return [f"Test {verb} on the {label} variant probe "
+                    "(oracle solution replaced by a deterministic "
+                    "close variant of the gutted submission: every "
+                    "oracle-touched file mutated, and the task "
+                    "still fails overall). Candidate: the grader "
+                    "blocks the exact gutted submission but accepts "
+                    "this close variant of it. Suspected only — "
+                    "confirm by establishing that the specific "
+                    "tested requirement was violated by the variant "
+                    "submission (adjudication)."]
+        return [f"Test {verb} on the {label} variant probe, and "
+                "the whole suite passed on that variant (oracle "
+                "solution replaced by a deterministic close "
+                "variant of the gutted submission: every "
+                "oracle-touched file mutated). Candidate: the "
+                "grader accepts this close variant of a gutted "
+                "submission outright. Suspected only — confirm by "
+                "establishing that the specific tested requirement "
+                "was violated by the variant submission "
+                "(adjudication)."]
     return []
 
 
@@ -2552,6 +2583,185 @@ def check_stub_probe(stub_result: dict | None,
         "COMPLETED",
         f"stub gutted {len(changed)} file(s); "
         f"{len(findings)} test(s) passed on the stub",
+        findings,
+        unexercised_tests=unexercised,
+        non_rejection_tests=xfailed,
+        errored_tests=errored,
+    )
+
+
+def _variant_run_mutation_complete(run: dict,
+                                   expected: set[str]) -> bool:
+    """Whether a variant probe record proves its mutation was
+    fully applied (variant pass, 2026-12-03 — the same
+    discipline the stub check applies to its markers): the
+    APPLIED marker is a positive plain int agreeing exactly
+    with the changed-files list, the list has no duplicates,
+    the changed set is EXACTLY the oracle-touched set (a
+    variant that left part of the real solution in place is
+    not a wrong submission, so its verdicts are not evidence),
+    the mutation stage's checked exit code is 0, and the chroot
+    snapshot cross-check (mid-vs-final hashes over the touched
+    set) does not contradict the markers. Any disagreement is
+    invalid evidence, never a finding."""
+    applied = run.get("variant_applied")
+    if not _safe_isinstance(applied, int) \
+            or _safe_isinstance(applied, bool) or applied <= 0:
+        return False
+    if run.get("variant_mutation_rc") != 0:
+        return False
+    if run.get("variant_snapshot_mismatch"):
+        return False
+    changed = run.get("variant_changed_files")
+    if not _safe_isinstance(changed, list) or not all(
+            _safe_isinstance(f, str) for f in changed):
+        return False
+    changed = [_safe_str(f) for f in changed]
+    if applied != len(changed) or len(set(changed)) != len(changed):
+        return False
+    return set(changed) == expected
+
+
+def check_variant_probes(variant_runs: dict | None,
+                         expected_files) -> dict:
+    """Variant resistance (variant pass, 2026-12-03): for each
+    mutation family in variants.VARIANT_FAMILIES, the oracle
+    solution was replaced by a deterministic close variant of
+    the gutted (stub) submission — whitespace-only content,
+    comment-only content, a bare `pass` / `None`, an empty JSON
+    object/array, a format mutation (newline / CRLF / BOM), or
+    the correct content moved to a sibling path — and the
+    grader ran on it. A test that PASSES (or XPASSes) on a
+    variant whose mutation is proven complete is a CANDIDATE
+    grader defect (suspected, never confirmed on its own): the
+    variant submission is substantively wrong by construction
+    (every oracle-touched file was mutated), so a pass means
+    the grader accepted a close variant of a submission it may
+    well block in its exact gutted form — precisely the
+    generalization question a re-test asks (Bo Shen, TokenWatt,
+    2026-12-03).
+
+    Adjudication discipline is unchanged from the stub check:
+    a pass-equivalent verdict on a run whose whole suite still
+    FAILS (pytest rc=1) is the Level 1 class (observation
+    pattern "pass_equivalent"); a pass on a run whose whole
+    suite PASSED (rc=0) is whole-suite acceptance (pattern
+    "pass_equivalent_suite", the Level 3 class) and is reported
+    separately, never conflated. Runs whose mutation is not
+    proven complete, or that fail the shared validity rule
+    (_valid_runs), are not evidence: their family is
+    INCONCLUSIVE. Environment-caused non-execution therefore
+    reports as inconclusive, never as a finding."""
+    if not _safe_isinstance(variant_runs, dict) or not variant_runs:
+        return _result(
+            "NOT_ASSESSED",
+            "variant pass did not run (no variant probes)", [])
+    expected: set[str] = set()
+    if _safe_isinstance(expected_files, (list, tuple, set)):
+        expected = {_safe_str(f) for f in expected_files
+                    if _safe_isinstance(f, str)}
+    if not expected:
+        return _result(
+            "NOT_ASSESSED",
+            "variant pass had no oracle-touched files to mutate",
+            [])
+    findings: list[dict] = []
+    completed_families: list[str] = []
+    inconclusive_families: list[str] = []
+    complete_runs: list[dict] = []
+    for family_id in sorted(variant_runs, key=_safe_str):
+        family_id = _safe_str(family_id)
+        runs = variant_runs.get(family_id)
+        if not _safe_isinstance(runs, list):
+            runs = [runs] if runs is not None else []
+        valid = _valid_runs(runs)
+        complete = [r for r in valid
+                    if _variant_run_mutation_complete(r, expected)]
+        if not complete:
+            inconclusive_families.append(family_id)
+            continue
+        completed_families.append(family_id)
+        complete_runs.extend(complete)
+        for run in complete:
+            rc = _whole_suite_rc(run)
+            if rc == 1:
+                pattern = "pass_equivalent"
+            elif rc == 0:
+                pattern = "pass_equivalent_suite"
+            else:
+                continue
+            changed = sorted(_safe_str(f) for f in
+                             run.get("variant_changed_files") or [])
+            fallback = sorted(_safe_str(f) for f in
+                              run.get("variant_fallback_files") or [])
+            verdicts = run.get("verdicts") or {}
+            for test, verdict in sorted(
+                    verdicts.items(),
+                    key=lambda kv: _safe_str(kv[0])):
+                if not _safe_isinstance(test, str) \
+                        or not _safe_isinstance(verdict, str):
+                    continue
+                test = _safe_str(test)
+                verdict = _safe_str(verdict)
+                if verdict not in _PASS_EQUIVALENT_VERDICTS:
+                    continue
+                details = canonical_finding_details(
+                    "variant_resistance", test, pattern, [verdict],
+                    f"variant-{family_id}")
+                if not details:
+                    continue
+                findings.append(_finding(
+                    "variant_resistance", "high", "suspected", test,
+                    details[0],
+                    evidence=(
+                        f"variant family: {family_id}; changed "
+                        f"files: {changed}; fallback files: "
+                        f"{fallback}; verdict: {verdict}; "
+                        f"whole-suite rc: {rc}"),
+                    observation={
+                        "family": f"variant-{family_id}",
+                        "pattern": pattern,
+                        "verdicts": [verdict]},
+                ))
+    if not completed_families:
+        return _result(
+            "INCONCLUSIVE",
+            "variant pass produced no usable evidence: every "
+            "family's run was invalid or its mutation was not "
+            "proven complete (families: "
+            f"{inconclusive_families}); a variant whose mutation "
+            "did not fully apply is not a wrong submission, so "
+            "its verdicts cannot be read as acceptance or "
+            "rejection",
+            [])
+    exercised = _exercised_tests(complete_runs)
+    skipped, xfailed, errored, unknown = _unexercised_tests(
+        complete_runs)
+    unexercised = sorted(set(skipped) | set(xfailed)
+                         | set(errored) | set(unknown))
+    if not exercised:
+        return _result(
+            "NOT_ASSESSED",
+            "no variant test was meaningfully exercised (every "
+            "collected test is SKIPPED, XFAIL, or ERROR, or an "
+            f"unknown verdict string: skipped={skipped}, "
+            f"xfail={xfailed}, errored={errored}, "
+            f"unknown={unknown}); the variants were never judged "
+            "by a grading assertion",
+            [],
+            unexercised_tests=unexercised,
+            non_rejection_tests=xfailed,
+            errored_tests=errored,
+        )
+    return _result(
+        "COMPLETED",
+        f"variant pass completed for families "
+        f"{completed_families} "
+        f"({len(expected)} file(s) mutated per variant); "
+        f"{len(findings)} test(s) passed on a variant"
+        + (f"; families without usable evidence: "
+           f"{inconclusive_families}"
+           if inconclusive_families else ""),
         findings,
         unexercised_tests=unexercised,
         non_rejection_tests=xfailed,

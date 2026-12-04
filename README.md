@@ -126,7 +126,14 @@ and Harbor are collections of benchmark tasks; the grader is the
 test suite that marks each task pass or fail). It is a separate
 tool, not a layer on the meter: it audits a task's grader, it does
 not meter costs. It runs four grader-execution checks plus two
-static scans — six checks per task, no LLM judge.
+static scans — six checks per task, no LLM judge. An opt-in
+variant pass (`averth grade audit --variants`) adds a seventh
+check, `variant_resistance`: deterministic close variants of the
+gutted submission (whitespace-only, comment-only, bare
+`pass`/`None`, empty JSON, CRLF/BOM, the right content at a
+renamed path) are graded as extra probes, so a grader that blocks
+the exact gutted submission but accepts a close variant of it is
+flagged too.
 
 **Check the tool itself** (Linux; install the self-test dependencies
 first):

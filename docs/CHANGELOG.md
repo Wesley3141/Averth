@@ -4,6 +4,28 @@
 
 ### Added
 
+- Grader Gate variant pass (opt-in: `--variants` on `audit` and
+  `audit-all`). Deterministic close variants of the gutted (stub)
+  submission — whitespace-only, single-newline, CRLF, and BOM
+  format mutations; comment-only, bare `pass` / `None`, `null`,
+  and empty JSON object/array content mutations; and the correct
+  content moved to a sibling path (case-swapped or prefixed
+  filename) — are graded as extra probes and reported as a
+  seventh, opt-in check, `variant_resistance`. No LLMs and no
+  randomness: the mutations are mechanical, generated from the
+  oracle-touched file list, and every mutation is verified
+  file-by-file (size + checksum markers, plus the chroot
+  mid/final snapshot cross-check) before any verdict is read as
+  evidence; a variant whose mutation did not fully apply is
+  inconclusive, never a finding. Findings are suspected/high,
+  like the stub findings: a test passing on a fully mutated
+  variant while the task still fails overall is the Level 1
+  class, and a whole suite passing on a variant is reported
+  separately as whole-suite acceptance. The point is the
+  generalization question a re-test asks: a grader that blocks
+  the exact gutted submission may still accept a close variant
+  of it. Without `--variants`, audits and reports are unchanged.
+
 - Grader Gate v0.1.0, folded in from the frozen wave-41 snapshot as
   `averth/grader/` and runnable as `averth grade ...` (subcommands:
   `audit`, `audit-all`, `adjudicate`, `batch-evaluate`, `selftest`).
