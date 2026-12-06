@@ -85,6 +85,7 @@ From a checkout, use `python -m pip install -e '.[selftest]'`.
 ```sh
 averth grade audit <task-dir> --out /tmp/ggate-out
 averth grade audit-all <tasks-root> --tasks a,b --out /tmp/ggate-all
+averth grade compare <before> <after> --out /tmp/ggate-compare
 averth grade adjudicate <report.json> --decisions decisions.json --out adjudicated.json
 averth grade batch-evaluate --reports <dir> --control control.json --out batch.json
 averth grade selftest
@@ -93,6 +94,22 @@ averth grade selftest
 Everything after `averth grade` goes straight to Grader Gate.
 `averth grade --help` prints Grader Gate's help;
 `averth grade audit --help` prints one subcommand's help.
+
+`compare` is the release-decision view: it audits two versions of
+a task set (each side a task directory or a root of task
+directories) with the base probes and the variant pass, then diffs
+the per-test probe verdicts. A test that passed on a probe built
+to fail (an expected verdict of fail) is a false-pass. Each task
+lands in one bucket: CLEAR (no false-pass remains and the
+evidence is complete), SEND BACK (a false-pass remains or is new
+in the revised version), or NEEDS JUDGMENT (a missing or crashed
+audit, or a probe check that ended inconclusive or unassessed).
+The output directory holds the two audit trees plus
+`compare.json` (machine-readable) and `compare.md` (a short
+summary). The comparison covers the same Terminal-Bench-style
+Python-test layouts the audit supports; it does not judge whether
+two tasks are near-duplicates of each other, and it does not
+compare task wording or reference solutions.
 
 ## Quickstart
 

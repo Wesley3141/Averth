@@ -4,6 +4,21 @@
 
 ### Added
 
+- Grader Gate version comparison (`averth grade compare BEFORE
+  AFTER --out <dir>`). Audits two versions of a task set (each
+  side a task directory or a root of task directories) with the
+  base probes and the variant pass, then diffs the per-test probe
+  verdicts: which tests passed on a probe built to fail (an
+  expected verdict of fail) before, which still do, and which are
+  new. Each task is rolled up into a release bucket: CLEAR (no
+  false-pass remains and the evidence is complete), SEND BACK (a
+  false-pass remains or appeared in the revised version), or
+  NEEDS JUDGMENT (a missing or crashed audit, or a probe check
+  that ended inconclusive or unassessed on either side). Output
+  is `compare.json` plus a short `compare.md` summary alongside
+  the two audit trees. Deterministic, no LLMs, same task layouts
+  as the audit.
+
 - Grader Gate variant pass (opt-in: `--variants` on `audit` and
   `audit-all`). Deterministic close variants of the gutted (stub)
   submission — whitespace-only, single-newline, CRLF, and BOM

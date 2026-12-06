@@ -11785,6 +11785,36 @@ def main(argv: list[str] | None = None) -> int:
         help="also run the variant pass on every task (see "
              "audit --variants)")
 
+    p_cmp = sub.add_parser(
+        "compare",
+        help="compare two versions of a task set: audit both "
+             "(base probes plus the variant pass) and diff the "
+             "per-test probe verdicts into release buckets "
+             "(CLEAR / SEND BACK / NEEDS JUDGMENT)")
+    p_cmp.add_argument(
+        "before",
+        help="the earlier version: a task directory, or a root "
+             "whose subdirectories are tasks")
+    p_cmp.add_argument(
+        "after",
+        help="the revised version, same shape as BEFORE")
+    p_cmp.add_argument(
+        "--out", required=True,
+        help="directory for the comparison output: the two audit "
+             "trees under <out>/before and <out>/after, plus "
+             "compare.json and compare.md")
+    p_cmp.add_argument(
+        "--timeout", type=int, default=600,
+        help="per-step timeout in seconds (default 600)")
+    p_cmp.add_argument(
+        "--oracle-runs", type=int, default=3,
+        help="how many times the reference solution is run "
+             "(default 3; at least 2, as for audit)")
+    p_cmp.add_argument("--backend", choices=["docker", "chroot"],
+                       default="chroot",
+                       help="execution backend (default chroot; "
+                       "docker is untested on this VM)")
+
     p_adj = sub.add_parser("adjudicate",
                            help="apply human adjudication to a report.json")
     p_adj.add_argument("report")
@@ -11844,6 +11874,7 @@ def main(argv: list[str] | None = None) -> int:
     # gets argparse's own "expected one argument" error.
     _argv = list(sys.argv[1:]) if argv is None else list(argv)
     _parsers = {"audit": p_audit, "audit-all": p_all,
+                "compare": p_cmp,
                 "adjudicate": p_adj, "batch-evaluate": p_batch,
                 "selftest": p_selftest}
     if _argv and _argv[0].startswith("-") and _argv[0] not in (
@@ -12003,7 +12034,8 @@ def main(argv: list[str] | None = None) -> int:
     # findings, rather than producing a report that looks complete
     # but cannot confirm anything. Argument validation runs before
     # the backend check, so the rejection is environment-independent.
-    if args.cmd in ("audit", "audit-all") and args.oracle_runs < 2:
+    if args.cmd in ("audit", "audit-all", "compare") \
+            and args.oracle_runs < 2:
         _progress_print(f"ERROR: --oracle-runs={args.oracle_runs} < 2; an audit "
                         "needs at least two oracle runs to issue confirmed "
                         "findings (Gate 1 round-4 Q2A).",
@@ -12094,6 +12126,72 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr)
             raise
         return 1 if rep.get("audit_crashed") else 0
+
+    if args.cmd == "compare":
+        # Version comparison (2026-12-05): audit both sides with
+        # the variant pass on, then diff the reports. A side may be
+        # a single task directory or a root of task directories.
+        # A task missing on one side is not an error: its missing
+        # report lands it in NEEDS JUDGMENT. A crashed audit still
+        # yields its partial report (audit_task guarantees one)
+        # but fails the command, as for audit / audit-all.
+        from averth.grader import compare as _compare_mod
+        for _side in ("before", "after"):
+            _path = getattr(args, _side)
+            if not os.path.isdir(_path):
+                return _clean_error(
+                    f"compare {_side} is not a directory: {_path}")
+        _task_maps = {
+            "before": dict(_compare_mod.resolve_tasks(args.before)),
+            "after": dict(_compare_mod.resolve_tasks(args.after)),
+        }
+        if not _task_maps["before"] and not _task_maps["after"]:
+            return _clean_error(
+                "compare found no tasks (a task directory, or a "
+                "root whose subdirectories are tasks, with "
+                f"tests/*.py) on either side: {args.before}, "
+                f"{args.after}")
+        _names = sorted(set(_task_maps["before"])
+                        | set(_task_maps["after"]))
+        _reports: dict = {"before": {}, "after": {}}
+        _failed = False
+        for _name in _names:
+            for _side in ("before", "after"):
+                _task_dir = _task_maps[_side].get(_name)
+                if _task_dir is None:
+                    _reports[_side][_name] = None
+                    continue
+                try:
+                    _rep = audit_task(
+                        _task_dir, os.path.join(args.out, _side),
+                        args.timeout, args.oracle_runs,
+                        variant_pass=True)
+                except OSError as exc:
+                    return _clean_error(f"compare failed: {exc}")
+                except BaseException as exc:
+                    _progress_print(
+                        "averth grade: error: compare died: "
+                        f"{type(exc).__name__}: {exc}",
+                        file=sys.stderr)
+                    raise
+                _reports[_side][_name] = _rep
+                if _rep.get("audit_crashed"):
+                    _failed = True
+        _diff = _compare_mod.diff_reports(
+            _reports["before"], _reports["after"],
+            before_label=os.path.abspath(args.before),
+            after_label=os.path.abspath(args.after))
+        try:
+            _write_json_atomic(
+                os.path.join(args.out, "compare.json"), _diff,
+                tmp_prefix=".compare-")
+            with open(os.path.join(args.out, "compare.md"), "w",
+                      encoding="utf-8") as _fh:
+                _fh.write(_compare_mod.render_markdown(_diff))
+        except OSError as exc:
+            return _clean_error(f"compare failed: {exc}")
+        _progress_print(_compare_mod.render_markdown(_diff))
+        return 1 if _failed else 0
 
     names = [n.strip() for n in args.tasks.split(",") if n.strip()]
     summary = {}
