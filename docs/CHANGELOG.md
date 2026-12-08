@@ -2,6 +2,57 @@
 
 ## Unreleased
 
+### Fixed
+
+- Grader Gate version comparison no longer calls a vanished
+  finding "fixed" unless the revised run proves it. A before-side
+  false-pass is now labeled fixed only when the revised audit
+  exists, its signal checks completed, its test inventory was
+  collected, and the test is still present in the revised
+  version. A test that carried a false-pass and was removed in
+  the revised version is labeled "removed" and sends the task
+  back (the probe answer now passes with nothing testing it); a
+  removed test without a finding, and a finding whose revised
+  evidence is missing or inconclusive ("unverifiable"), can
+  never produce CLEAR: they force NEEDS JUDGMENT unless a
+  remaining or new false-pass, or a removed defect-bearing
+  test, already forces SEND BACK. Found
+  by Wesley Deklich (2026-12-07) with two cases the suite did
+  not catch; both are regression tests now.
+- Grader Gate hardening pass (2026-12-07), same fail-closed
+  rule throughout: absence of evidence is never a pass. The
+  version comparison now also refuses "fixed" when the revised
+  side's signal checks collected but never exercised the test
+  (skip-marked, xfail, or errored under probe conditions) or
+  when the revised audit's own coverage record is incomplete;
+  a false-pass finding that names no test now blocks the
+  release instead of vanishing from the diff; two reports that
+  collected zero tests can no longer CLEAR; a test recorded
+  under a different id format is "unverifiable", not "removed";
+  variant families that ended inconclusive now reach the
+  release gate as an evidence gap; and malformed report shapes
+  (a string crash record, a non-list findings container,
+  non-mapping inputs) produce judgment calls instead of
+  crashing the comparison or reading as clean.
+- Reference acceptance is symmetric: a clean acceptance now
+  needs >= 2 valid oracle runs, the same bar a confirmed
+  rejection already had. A single all-passed run is
+  INCONCLUSIVE instead of COMPLETED.
+- Runner test inventory is recursive and sees async tests, so
+  collection verification no longer disables itself on tasks
+  whose tests live in subdirectories or are `async def`; the
+  static scans see async tests too and report an honest "no
+  test functions found to scan" instead of claiming every file
+  failed to parse; an empty solution.sh no longer counts as a
+  reference solution.
+- Meter: calls whose usage was never reported are recorded as
+  unknown, never as measured $0.00. This closes three paths: a
+  JSONL model event with no token fields (the format now also
+  accepts an explicit `usage_known`), an OpenAI response with
+  no usage object, an empty usage shell, or non-numeric token
+  fields, and a LangChain result with missing or malformed
+  token usage.
+
 ### Added
 
 - Grader Gate version comparison (`averth grade compare BEFORE
@@ -12,9 +63,12 @@
   expected verdict of fail) before, which still do, and which are
   new. Each task is rolled up into a release bucket: CLEAR (no
   false-pass remains and the evidence is complete), SEND BACK (a
-  false-pass remains or appeared in the revised version), or
-  NEEDS JUDGMENT (a missing or crashed audit, or a probe check
-  that ended inconclusive or unassessed on either side). Output
+  false-pass remains or appeared in the revised version, or a
+  test that carried a false-pass was removed there), or NEEDS
+  JUDGMENT (a missing or crashed audit, a probe check that
+  ended inconclusive or unassessed on either side, a side that
+  collected no tests, or a test removed without a finding).
+  Output
   is `compare.json` plus a short `compare.md` summary alongside
   the two audit trees. Deterministic, no LLMs, same task layouts
   as the audit.

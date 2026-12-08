@@ -151,6 +151,221 @@ class TestBuckets(unittest.TestCase):
                               _report(crashed=True))["bucket"],
             "needs_judgment")
 
+    def test_missing_after_run_marks_findings_unverifiable(self):
+        # Regression (Wesley, 2026-12-07): with no revised run,
+        # the old finding was still labeled "fixed" even though
+        # the bucket said needs judgment.
+        before = _report(findings=[
+            _finding("shortcut_resistance", T1, family="stub")])
+        d = compare.diff_task("t", before, None)
+        self.assertEqual(d["bucket"], "needs_judgment")
+        self.assertEqual(d["fixed_tests"], [])
+        self.assertEqual(d["unverifiable_tests"], [T1])
+
+    def test_removed_defect_test_sends_back(self):
+        # Regression (Wesley, 2026-12-07): deleting the test that
+        # carried the finding read as "fixed" and the task
+        # cleared. A removed defect-bearing test is a send back:
+        # the probe answer now passes with nothing testing it.
+        before = _report(findings=[
+            _finding("shortcut_resistance", T1, family="stub")])
+        after = _report(tests=(T2,))
+        d = compare.diff_task("t", before, after)
+        self.assertEqual(d["bucket"], "send_back")
+        self.assertEqual(d["fixed_tests"], [])
+        self.assertEqual(d["removed_tests"], [T1])
+
+    def test_removed_clean_test_needs_judgment(self):
+        # A test removed without a finding is a coverage change
+        # the diff cannot settle (it may be a rename); it must
+        # not silently clear.
+        after = _report(tests=(T2,))
+        d = compare.diff_task("t", _report(), after)
+        self.assertEqual(d["bucket"], "needs_judgment")
+        self.assertEqual(d["removed_tests"], [T1])
+
+    def test_inconclusive_after_marks_findings_unverifiable(self):
+        # The after run happened but a signal check did not
+        # complete, so the vanished finding is not proven fixed.
+        outcomes = {c: {"outcome": "COMPLETED"}
+                    for c in compare.SIGNAL_CHECKS}
+        outcomes["variant_resistance"] = {"outcome": "INCONCLUSIVE"}
+        before = _report(findings=[
+            _finding("shortcut_resistance", T1, family="stub")])
+        d = compare.diff_task("t", before,
+                              _report(outcomes=outcomes))
+        self.assertEqual(d["bucket"], "needs_judgment")
+        self.assertEqual(d["fixed_tests"], [])
+        self.assertEqual(d["unverifiable_tests"], [T1])
+
+    def test_variant_finding_not_fixed_when_family_inconclusive(self):
+        # Hardening (2026-12-07, lane 2 finding 8): the after
+        # side's variant pass COMPLETED overall, but the family
+        # that produced the before finding was inconclusive on
+        # the after side — partial variant coverage must reach
+        # the release gate, so the finding is not certified
+        # fixed and the task does not clear.
+        before = _report(findings=[
+            _finding("variant_resistance", T1,
+                     family="variant-whitespace")])
+        outcomes = {c: {"outcome": "COMPLETED"}
+                    for c in compare.SIGNAL_CHECKS}
+        outcomes["variant_resistance"] = {
+            "outcome": "COMPLETED",
+            "inconclusive_families": ["whitespace"]}
+        after = _report(outcomes=outcomes)
+        d = compare.diff_task("t", before, after)
+        self.assertNotIn(T1, d["fixed_tests"])
+        self.assertEqual(d["unverifiable_tests"], [T1])
+        self.assertEqual(d["bucket"], "needs_judgment")
+        self.assertTrue(any("inconclusive families" in g
+                            for g in d["evidence_gaps"]))
+
+    def test_crashed_after_marks_findings_unverifiable(self):
+        # The crash branch of the after-side gate, with a finding
+        # at stake: the vanished finding is not proven fixed.
+        before = _report(findings=[
+            _finding("shortcut_resistance", T1, family="stub")])
+        d = compare.diff_task("t", before, _report(crashed=True))
+        self.assertEqual(d["bucket"], "needs_judgment")
+        self.assertEqual(d["fixed_tests"], [])
+        self.assertEqual(d["unverifiable_tests"], [T1])
+
+    def test_empty_after_inventory_marks_unverifiable(self):
+        # The after run completed its checks but collected no
+        # test inventory, so its "no defects" is not evidence.
+        before = _report(findings=[
+            _finding("shortcut_resistance", T1, family="stub")])
+        after = _report(tests=())
+        d = compare.diff_task("t", before, after)
+        self.assertEqual(d["bucket"], "needs_judgment")
+        self.assertEqual(d["fixed_tests"], [])
+        self.assertEqual(d["unverifiable_tests"], [T1])
+
+    def test_no_tests_collected_either_side_needs_judgment(self):
+        # Two reports that claim completed checks but collected
+        # zero tests must not clear (fuzz finding F3, 2026-12-07).
+        d = compare.diff_task("t", _report(tests=()),
+                              _report(tests=()))
+        self.assertEqual(d["bucket"], "needs_judgment")
+        self.assertTrue(any("no tests collected" in g
+                            for g in d["evidence_gaps"]))
+
+    def test_skipped_defect_test_is_not_fixed(self):
+        # R4 hostile case (2026-12-07): the defect test keeps its
+        # id and stays in the inventory, but the after side's
+        # signal checks never exercised it (skip-marked), and the
+        # audit itself records coverage incomplete.
+        before = _report(findings=[
+            _finding("shortcut_resistance", T1, family="stub")])
+        after = _report()
+        after["coverage_complete"] = False
+        after["check_outcomes"]["shortcut_resistance"][
+            "unexercised_tests"] = [T1]
+        d = compare.diff_task("t", before, after)
+        self.assertEqual(d["bucket"], "needs_judgment")
+        self.assertEqual(d["fixed_tests"], [])
+        self.assertEqual(d["unverifiable_tests"], [T1])
+
+    def test_malformed_unexercised_record_blocks_fixed(self):
+        # Defense in depth (V2 verification, 2026-12-07): an
+        # unexercised_tests value that is not a list is a
+        # malformed evidence record, not an empty one.
+        before = _report(findings=[
+            _finding("shortcut_resistance", T1, family="stub")])
+        after = _report()
+        after["check_outcomes"]["shortcut_resistance"][
+            "unexercised_tests"] = T1
+        d = compare.diff_task("t", before, after)
+        self.assertEqual(d["bucket"], "needs_judgment")
+        self.assertEqual(d["fixed_tests"], [])
+        self.assertEqual(d["unverifiable_tests"], [T1])
+
+    def test_unexercised_alone_blocks_fixed(self):
+        # Same gate without the coverage flag: the per-test
+        # unexercised record alone blocks the fixed label.
+        before = _report(findings=[
+            _finding("shortcut_resistance", T1, family="stub")])
+        after = _report()
+        after["check_outcomes"]["shortcut_resistance"][
+            "unexercised_tests"] = [T1]
+        d = compare.diff_task("t", before, after)
+        self.assertEqual(d["fixed_tests"], [])
+        self.assertEqual(d["unverifiable_tests"], [T1])
+
+    def test_unkeyed_after_finding_sends_back(self):
+        # Lane 2 finding 1: a Level 1 finding that names no test
+        # counts in the totals, so it must block the release.
+        after = _report(findings=[{
+            "check": "shortcut_resistance",
+            "status": "suspected",
+            "observation": {"pattern": "pass_equivalent",
+                            "family": "stub"}}])
+        d = compare.diff_task("t", _report(), after)
+        self.assertEqual(d["bucket"], "send_back")
+
+    def test_findings_dict_container_needs_judgment(self):
+        # Lane 2 finding 2: a malformed findings container must
+        # not read as zero findings.
+        after = _report()
+        after["findings"] = {"x": _finding(
+            "shortcut_resistance", T1, family="stub")}
+        d = compare.diff_task("t", _report(), after)
+        self.assertEqual(d["bucket"], "needs_judgment")
+
+    def test_id_format_mismatch_is_unverifiable_not_removed(self):
+        # Lane 2 finding 7: the same test recorded under a
+        # different id format is not proven removed.
+        before = _report(
+            findings=[_finding("shortcut_resistance", "test_one",
+                               family="stub")],
+            tests=("test_one",))
+        after = _report(tests=("tests/test_a.py::test_one",))
+        d = compare.diff_task("t", before, after)
+        self.assertEqual(d["bucket"], "needs_judgment")
+        self.assertEqual(d["removed_tests"], [])
+        self.assertEqual(d["unverifiable_tests"], ["test_one"])
+
+    def test_partial_before_evidence_blocks_fixed(self):
+        # Lane 2 finding 10: a vanished finding from a partial
+        # before run is not certified fixed.
+        before = _report(
+            findings=[_finding("shortcut_resistance", T1,
+                               family="stub")],
+            outcomes={"shortcut_resistance": "INCONCLUSIVE"})
+        d = compare.diff_task("t", before, _report())
+        self.assertEqual(d["bucket"], "needs_judgment")
+        self.assertEqual(d["fixed_tests"], [])
+        self.assertEqual(d["unverifiable_tests"], [T1])
+
+    def test_unexercised_other_test_blocks_clear(self):
+        # V2 hostile finding F1 (2026-12-07): any collected but
+        # unexercised test on a signal check is an evidence gap,
+        # not just the defect test itself. Skip-marking a second
+        # test (or the moved half of a split) must not CLEAR.
+        before = _report(findings=[
+            _finding("shortcut_resistance", T1, family="stub")])
+        after = _report()
+        after["check_outcomes"]["negative_controls"][
+            "unexercised_tests"] = [T2]
+        d = compare.diff_task("t", before, after)
+        self.assertEqual(d["bucket"], "needs_judgment")
+        self.assertEqual(d["fixed_tests"], [])
+        self.assertTrue(any("did not exercise" in g
+                            for g in d["evidence_gaps"]))
+
+    def test_adjudication_coverage_flag_blocks_fixed(self):
+        # V2 hostile finding F2: real audit reports carry
+        # coverage_complete under adjudication, not top-level.
+        before = _report(findings=[
+            _finding("shortcut_resistance", T1, family="stub")])
+        after = _report()
+        after["adjudication"] = {"coverage_complete": False}
+        d = compare.diff_task("t", before, after)
+        self.assertEqual(d["bucket"], "needs_judgment")
+        self.assertEqual(d["fixed_tests"], [])
+        self.assertEqual(d["unverifiable_tests"], [T1])
+
     def test_send_back_beats_needs_judgment(self):
         # A remaining defect is actionable even when some other
         # evidence is incomplete; the gaps are still recorded.
@@ -213,6 +428,22 @@ class TestResolveTasks(unittest.TestCase):
     def test_empty_dir_resolves_nothing(self):
         with tempfile.TemporaryDirectory() as td:
             self.assertEqual(compare.resolve_tasks(td), [])
+
+
+    def test_render_tolerates_prefix_task_dicts(self):
+        # Regression (R3 review, 2026-12-07): a compare.json saved
+        # by the pre-fix tool has no removed_tests /
+        # unverifiable_tests keys; rendering it must not raise.
+        diff = compare.diff_reports(
+            {"a": _report(findings=[
+                _finding("shortcut_resistance", T1,
+                         family="stub")])},
+            {"a": _report()})
+        for task in diff["tasks"]:
+            task.pop("removed_tests", None)
+            task.pop("unverifiable_tests", None)
+        md = compare.render_markdown(diff)
+        self.assertIn("CLEAR (1): a", md)
 
 
 class TestRenderMarkdown(unittest.TestCase):

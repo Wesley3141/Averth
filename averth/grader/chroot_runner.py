@@ -1565,7 +1565,9 @@ def run_pytest(image_tag: str, task_dir: str, setup_cmd: str,
                 result["status"] = "collection_failed"
                 result["collection_status"] = "failed"
         else:
-            expected = expected_test_inventory(_host_test_files(task_dir))
+            expected = expected_test_inventory(
+                _host_test_files(task_dir),
+                tests_root=os.path.join(task_dir, "tests"))
             if expected:
                 mismatch = check_inventory(result["test_ids"], expected)
                 result["inventory_mismatch"] = mismatch
@@ -1576,15 +1578,21 @@ def run_pytest(image_tag: str, task_dir: str, setup_cmd: str,
 
 
 def _host_test_files(task_dir: str) -> list[str]:
-    """Host-side tests/*.py paths for inventory verification."""
+    """Host-side tests/**/*.py paths for inventory verification,
+    discovered RECURSIVELY (matching ggate._test_files and
+    runner._host_test_files — the old flat listdir made the
+    inventory guard blind to nested test files, lane 2
+    finding 6)."""
     tests_dir = os.path.join(task_dir, "tests")
     if not os.path.isdir(tests_dir):
         return []
-    return sorted(
-        os.path.join(tests_dir, f)
-        for f in os.listdir(tests_dir)
-        if f.endswith(".py")
-    )
+    found: list[str] = []
+    for root, dirs, files in os.walk(tests_dir):
+        dirs.sort()
+        for f in sorted(files):
+            if f.endswith(".py"):
+                found.append(os.path.join(root, f))
+    return sorted(found)
 
 
 def _environment_fingerprint(image_tag: str) -> str:

@@ -33,6 +33,14 @@ Field rules, enforced strictly:
     token counts estimated by the converter (characters/4 or similar),
     not recorded from a provider response; priced spend on such calls
     is reported as Estimated, never as Priced/recorded
+  - "usage_known" (model events, optional bool) states whether the
+    event's token counts were actually reported. A model event with
+    neither "input_tokens" nor "output_tokens" and no explicit
+    "usage_known" is treated as usage_known=false: the call is
+    recorded at $0.00 with cost basis "unknown" and flagged in
+    missing_usage_models — unknown usage is never presented as a
+    measured $0.00 call. Set "usage_known": true explicitly for a
+    genuinely zero-token call.
   - numeric fields (input_tokens, output_tokens, cached_input_tokens, cost,
     latency_ms, minutes) must be int/float (not bool), finite, and >= 0;
     business_value must be finite but may be negative
@@ -42,8 +50,8 @@ Field rules, enforced strictly:
     events it tags which branch made the call, so retry-path tool spend
     is attributed to the discarded path (an untagged tool step survives
     a branch-scoped retry unmarked).
-  - "success", "reopened", "tokens_estimated", and "outcome_unknown"
-    must be real booleans, not 0/1
+  - "success", "reopened", "tokens_estimated", "outcome_unknown",
+    and "usage_known" must be real booleans, not 0/1
   - unknown keys are rejected
   - a case with no "end" line is auto-ended outcome_unknown (Wave 5):
     a JSONL trace that records model calls but no outcome label is a
@@ -55,7 +63,7 @@ Any violation raises ValueError naming the offending line number.
 
 import json
 
-from .common import events_to_tracker, ledger_from_tracker
+from .common import events_to_tracker, guess_provider, ledger_from_tracker
 
 
 def _is_num(value):
@@ -89,7 +97,7 @@ _SPECS = {
     "model": ({"case_id": str, "model": str},
               {"provider": str, "input_tokens": None, "output_tokens": None,
                "cached_input_tokens": None, "branch": str,
-               "tokens_estimated": None}),
+               "tokens_estimated": None, "usage_known": None}),
     "tool": ({"case_id": str, "name": str},
              {"cost": None, "latency_ms": None, "branch": str}),
     "retry": ({"case_id": str}, {"reason": str, "branch": str}),
@@ -142,6 +150,8 @@ def _validate(line_no, ev):
         _check_bool(line_no, ev, "reopened")
     if "tokens_estimated" in ev:
         _check_bool(line_no, ev, "tokens_estimated")
+    if "usage_known" in ev:
+        _check_bool(line_no, ev, "usage_known")
     if "outcome_unknown" in ev:
         _check_bool(line_no, ev, "outcome_unknown")
         if ev["outcome_unknown"] and ev.get("success") is True:
@@ -183,9 +193,28 @@ def load_jsonl(path, agent_name="jsonl-import"):
             except json.JSONDecodeError as exc:
                 raise ValueError("line %d: invalid JSON: %s" % (line_no, exc))
             events.append(_validate(line_no, ev))
+    # Missing token fields mean the source reported no usage, not that
+    # the call was free: a model event carrying neither token field
+    # (and no explicit usage_known claim) is marked usage_known=False,
+    # so events_to_tracker records it at $0.00 with cost basis
+    # "unknown". The provider:model keys are also flagged on the
+    # tracker (the langsmith/langfuse pattern), surfacing in the
+    # ledger's missing_usage_models.
+    missing_usage = set()
+    for ev in events:
+        if ev["type"] != "model":
+            continue
+        if "usage_known" not in ev \
+                and "input_tokens" not in ev \
+                and "output_tokens" not in ev:
+            ev["usage_known"] = False
+        if ev.get("usage_known") is False:
+            provider = ev.get("provider") or guess_provider(ev["model"])
+            missing_usage.add("%s:%s" % (provider, ev["model"]))
     # Wave 5: JSONL auto-end is outcome_unknown, not failed — a case
     # with recorded calls but no outcome label is a cost-only
     # diagnosis, and labelling it failed invented a 100%-burned
     # headline out of missing data.
     tracker = events_to_tracker(agent_name, events, auto_end_unknown=True)
+    tracker.missing_usage.update(missing_usage)
     return ledger_from_tracker(tracker)

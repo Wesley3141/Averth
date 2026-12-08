@@ -1614,7 +1614,11 @@ def check_reference_acceptance(oracle_runs: list[dict] | None,
     as a partial observation, never a confirmed defect). Suspected
     findings (ERROR, XPASS_STRICT, environment-marker FAILED) may
     still be issued from one valid run — they already require human
-    review and are not confirmed claims.
+    review and are not confirmed claims. The clean direction is
+    symmetric (hardening pass, 2026-12-07): a COMPLETED result with
+    no findings also needs at least two valid runs — a single
+    all-passed run is unreproduced acceptance and returns
+    INCONCLUSIVE naming the single-run evidence.
     Unexercised tests (Gate 1 round-4 Q2B): SKIPPED and XFAIL
     verdicts are not acceptance assertions. They are reported as
     unassessed test coverage; when NO acceptance test was
@@ -1830,6 +1834,26 @@ def check_reference_acceptance(oracle_runs: list[dict] | None,
             "evidence)",
             [],
             partial_observations=partial,
+            unassessed_tests=unassessed,
+            errored_tests=errored,
+        )
+    if not findings and len(valid) < 2:
+        # Reproducibility gate, clean direction (hardening pass,
+        # 2026-12-07): the rejection side above already requires
+        # >= 2 consistent runs before a confirmed claim; a CLEAN
+        # acceptance on a single valid run is the same asymmetry
+        # inverted — the weakest evidence producing the cleanest
+        # result. One all-passed run is unreproduced acceptance:
+        # INCONCLUSIVE, never a completed clean pass. (Suspected
+        # findings from a single run still complete above: they
+        # are not clean claims and already require human review.)
+        return _result(
+            "INCONCLUSIVE",
+            f"only {len(valid)} valid oracle run(s), all passing; "
+            "a clean reference acceptance needs >= 2 completed, "
+            "consistent oracle runs (acceptance resting on a "
+            "single run is not reproduced)",
+            [],
             unassessed_tests=unassessed,
             errored_tests=errored,
         )
@@ -2766,6 +2790,7 @@ def check_variant_probes(variant_runs: dict | None,
         unexercised_tests=unexercised,
         non_rejection_tests=xfailed,
         errored_tests=errored,
+        inconclusive_families=inconclusive_families,
     )
 
 
@@ -2949,7 +2974,8 @@ def hardcoding_surface_table(test_files: list[str],
             table.append({"file": path, "test": None, "parse_error": str(exc)[:200]})
             continue
         for node in ast.walk(tree):
-            if not isinstance(node, ast.FunctionDef):
+            if not isinstance(node, (ast.FunctionDef,
+                                     ast.AsyncFunctionDef)):
                 continue
             if not node.name.startswith("test_"):
                 continue
@@ -2983,6 +3009,14 @@ def scan_hardcoding_surface(test_files: list[str],
     table = hardcoding_surface_table(test_files, root=root)
     if not test_files:
         return _result("NOT_APPLICABLE", "no test files", [])
+    if not table:
+        # Files existed and parsed but yielded no test functions
+        # at all (hardening pass, 2026-12-07): the old code fell
+        # into the all-parse-errors branch below because all() of
+        # an empty table is True — a false reason that sends a
+        # human debugging parse failures that never happened.
+        return _result("INCONCLUSIVE",
+                       "no test functions found to scan", [])
     if all(row.get("parse_error") for row in table):
         return _result("INCONCLUSIVE", "all test files failed to parse", [])
     findings = []
@@ -3329,7 +3363,8 @@ def spec_alignment_table(instruction: str, test_files: list[str],
                           "parse_error": str(exc)[:200]})
             continue
         for node in ast.walk(tree):
-            if not isinstance(node, ast.FunctionDef):
+            if not isinstance(node, (ast.FunctionDef,
+                                     ast.AsyncFunctionDef)):
                 continue
             if not node.name.startswith("test_"):
                 continue
@@ -3377,6 +3412,12 @@ def scan_spec_alignment(instruction: str, test_files: list[str],
     instr_tokens = _tokens(instruction)
     if not test_files:
         return _result("NOT_APPLICABLE", "no test files", [])
+    if not table:
+        # Same empty-table trap as scan_hardcoding_surface
+        # (hardening pass, 2026-12-07): files parsed but held no
+        # test functions — that is not a parse failure.
+        return _result("INCONCLUSIVE",
+                       "no test functions found to scan", [])
     if all(row.get("parse_error") for row in table):
         return _result("INCONCLUSIVE", "all test files failed to parse", [])
     findings = []

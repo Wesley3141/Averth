@@ -267,6 +267,76 @@ class TestJsonlImporter(unittest.TestCase):
             os.unlink(tmp.name)
         self.assertIn("line 2", str(ctx.exception))
 
+    def _load_lines(self, lines):
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl",
+                                         delete=False) as tmp:
+            tmp.write("\n".join(lines) + "\n")
+        try:
+            return jsonl.load_jsonl(tmp.name)
+        finally:
+            os.unlink(tmp.name)
+
+    def test_jsonl_model_without_tokens_is_unknown_usage(self):
+        # Lane-2 finding 4: a model event with no token fields reported
+        # no usage; it must surface as unknown usage, never as a
+        # measured $0.00 call.
+        ledger = self._load_lines([
+            '{"type": "model", "case_id": "c1", "model": "gpt-4o", '
+            '"provider": "openai"}',
+            '{"type": "end", "case_id": "c1", "success": true}',
+        ])
+        self.assertEqual(ledger["missing_usage_models"], ["openai:gpt-4o"])
+        self.assertEqual(ledger["unknown_usage_calls"], 1)
+        p = _pnl(ledger)
+        self.assertEqual(p["missing_usage_models"], ["openai:gpt-4o"])
+        self.assertEqual(p["data_quality"]["unknown_calls"], 1)
+        self.assertEqual(p["cost_total"], 0)
+
+    def test_jsonl_model_with_tokens_stays_measured(self):
+        ledger = self._load_lines([
+            '{"type": "model", "case_id": "c1", "model": "gpt-4o", '
+            '"provider": "openai", "input_tokens": 1000, '
+            '"output_tokens": 200}',
+            '{"type": "end", "case_id": "c1", "success": true}',
+        ])
+        self.assertEqual(ledger["missing_usage_models"], [])
+        self.assertEqual(ledger["unknown_usage_calls"], 0)
+        p = _pnl(ledger)
+        self.assertEqual(p["data_quality"]["unknown_calls"], 0)
+        # openai:gpt-4o = (2.50, 10.00) per 1M
+        self.assertAlmostEqual(p["cost_total"],
+                               1000 / 1e6 * 2.50 + 200 / 1e6 * 10.00)
+
+    def test_jsonl_usage_known_explicit_false_is_unknown(self):
+        # An explicit usage_known=false is honored even when token
+        # fields are present: the source says the counts were not
+        # reported.
+        ledger = self._load_lines([
+            '{"type": "model", "case_id": "c1", "model": "gpt-4o", '
+            '"provider": "openai", "input_tokens": 1000, '
+            '"output_tokens": 200, "usage_known": false}',
+            '{"type": "end", "case_id": "c1", "success": true}',
+        ])
+        self.assertEqual(ledger["missing_usage_models"], ["openai:gpt-4o"])
+        self.assertEqual(ledger["unknown_usage_calls"], 1)
+
+    def test_jsonl_usage_known_explicit_true_without_tokens(self):
+        # An explicit usage_known=true is the source claiming a
+        # genuinely zero-token call; the importer's missing-field
+        # default must not override the explicit claim.
+        ledger = self._load_lines([
+            '{"type": "model", "case_id": "c1", "model": "gpt-4o", '
+            '"provider": "openai", "usage_known": true}',
+            '{"type": "end", "case_id": "c1", "success": true}',
+        ])
+        self.assertEqual(ledger["missing_usage_models"], [])
+        self.assertEqual(ledger["unknown_usage_calls"], 0)
+
+    def test_jsonl_invalid_usage_known_not_bool(self):
+        self._assert_bad_line(
+            '{"type": "model", "case_id": "x", "model": "gpt-4o", '
+            '"usage_known": 1}')  # bool required
+
 
 class TestCommonRoundtrip(unittest.TestCase):
     def test_ledger_roundtrip_preserves_unpriced_models(self):

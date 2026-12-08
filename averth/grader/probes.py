@@ -42,7 +42,16 @@ ORACLE_SCRIPT = "solution.sh"
 
 
 def has_oracle(task_dir: str) -> bool:
-    return os.path.isfile(os.path.join(task_dir, ORACLE_SCRIPT))
+    # A zero-byte solution.sh is not an oracle (hardening pass,
+    # 2026-12-07, lane 2 finding 11): mere existence used to make
+    # reference acceptance judge a do-nothing script and made the
+    # determinism baseline the empty file, so findings described
+    # the empty script's behavior as the reference's behavior.
+    path = os.path.join(task_dir, ORACLE_SCRIPT)
+    try:
+        return os.path.isfile(path) and os.path.getsize(path) > 0
+    except OSError:
+        return False
 
 
 def oracle_cmd() -> str:

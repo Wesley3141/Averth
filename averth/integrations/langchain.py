@@ -66,24 +66,34 @@ def _guess_provider(model):
 
 
 def _token_usage(response):
-    """(input_tokens, output_tokens) from response.llm_output, safely.
+    """(input_tokens, output_tokens, usage_known) from response.llm_output.
 
-    Clamped at zero: a provider reporting negative counters is malformed
-    data, and a callback must never inject a negative cost line (or raise
-    inside the agent's own run) because of it.
+    usage_known is False when llm_output or its token_usage is absent
+    or malformed (several providers omit token_usage entirely): the
+    counts are then (0, 0) placeholders, and the caller logs the call
+    with missing_usage=True so the $0.00 is recorded as unknown, never
+    as measured spend.
+
+    Counts are clamped at zero: a provider reporting negative counters
+    is malformed data, and a callback must never inject a negative cost
+    line (or raise inside the agent's own run) because of it.
     """
     llm_output = getattr(response, "llm_output", None) or {}
     if not isinstance(llm_output, dict):
-        return 0, 0
+        return 0, 0, False
     usage = llm_output.get("token_usage") or {}
     if not isinstance(usage, dict):
-        return 0, 0
+        return 0, 0, False
+    if "prompt_tokens" not in usage and "completion_tokens" not in usage:
+        # A token_usage dict carrying neither token field reports no
+        # usage data at all; treat it like a missing token_usage.
+        return 0, 0, False
     in_tok = usage.get("prompt_tokens") or 0
     out_tok = usage.get("completion_tokens") or 0
     try:
-        return max(0, int(in_tok)), max(0, int(out_tok))
+        return max(0, int(in_tok)), max(0, int(out_tok)), True
     except (TypeError, ValueError, OverflowError):
-        return 0, 0
+        return 0, 0, False
 
 
 def _tool_name(serialized):
@@ -207,9 +217,10 @@ class AverthCallbackHandler(BaseCallbackHandler):
         info = self._llm_runs.pop(run_id, None) or {}
         model = info.get("model") or "unknown"
         provider = info.get("provider") or "unknown"
-        in_tok, out_tok = _token_usage(response)
+        in_tok, out_tok, usage_known = _token_usage(response)
         if self.tracker._cur is not None:
-            self._log_model(provider, model, in_tok, out_tok)
+            self._log_model(provider, model, in_tok, out_tok,
+                            missing_usage=not usage_known)
 
     def on_llm_error(self, error, run_id=None, parent_run_id=None, **kwargs):
         self._llm_runs.pop(run_id, None)
@@ -239,10 +250,22 @@ class AverthCallbackHandler(BaseCallbackHandler):
             self.tracker.log_retry(reason="tool_error: " + type(error).__name__)
 
     # ---- internals ----
-    def _log_model(self, provider, model, in_tok, out_tok):
+    def _log_model(self, provider, model, in_tok, out_tok,
+                   missing_usage=False):
+        if missing_usage:
+            self.tracker.missing_usage.add(
+                "%s:%s" % (provider, model))
         try:
-            self.tracker.log_model_call(provider, model, in_tok, out_tok)
+            self.tracker.log_model_call(provider, model, in_tok, out_tok,
+                                        missing_usage=missing_usage)
         except KeyError:
+            if missing_usage:
+                # The estimate fallback has no unknown basis and does
+                # not count the call itself; count it here so the gap
+                # stays visible alongside the $0 estimate instead of
+                # looking like measured zero spend (mirrors the OpenAI
+                # integration).
+                self.tracker.unknown_usage_calls += 1
             cost = pricing.estimated_model_cost(provider, model, in_tok, out_tok)
             self.tracker.log_model_cost_estimate(provider, model, cost,
                                                  in_tok, out_tok)

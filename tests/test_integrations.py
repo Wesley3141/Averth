@@ -81,6 +81,50 @@ class LangChainHandlerTest(unittest.TestCase):
         h.on_chain_end({}, run_id="r-chain")
         self.assertEqual(self.tracker.pnl()["retries"], 1)
 
+    def test_llm_end_without_token_usage_is_unknown_not_measured(self):
+        # Lane-2 finding 5: several providers omit token_usage from
+        # llm_output entirely. The call must be recorded as unknown
+        # usage, never as a measured $0.00.
+        h = self.h
+        h.on_chain_start({}, {}, run_id="r-chain")
+        h.on_llm_start({"kwargs": {"model_name": "gpt-5.6-mini"}},
+                       ["q"], run_id="r-llm")
+        h.on_llm_end(SimpleNamespace(llm_output={}), run_id="r-llm")
+        h.on_chain_end({}, run_id="r-chain")
+        a = self.tracker.attempts[0]
+        self.assertEqual(a["model"], 0)
+        self.assertEqual(a["steps"][0]["cost_basis"], "unknown")
+        self.assertEqual(self.tracker.unknown_usage_calls, 1)
+        self.assertEqual(self.tracker.pnl()["missing_usage_models"],
+                         ["openai:gpt-5.6-mini"])
+
+    def test_llm_end_without_llm_output_is_unknown_not_measured(self):
+        h = self.h
+        h.on_chain_start({}, {}, run_id="r-chain")
+        h.on_llm_start({"kwargs": {"model_name": "gpt-5.6-mini"}},
+                       ["q"], run_id="r-llm")
+        h.on_llm_end(SimpleNamespace(llm_output=None), run_id="r-llm")
+        h.on_chain_end({}, run_id="r-chain")
+        self.assertEqual(self.tracker.attempts[0]["steps"][0]["cost_basis"],
+                         "unknown")
+        self.assertEqual(self.tracker.unknown_usage_calls, 1)
+
+    def test_llm_end_with_malformed_token_usage_is_unknown(self):
+        # A token_usage whose values cannot be parsed is malformed
+        # data, not a measured zero.
+        h = self.h
+        h.on_chain_start({}, {}, run_id="r-chain")
+        h.on_llm_start({"kwargs": {"model_name": "gpt-5.6-mini"}},
+                       ["q"], run_id="r-llm")
+        h.on_llm_end(SimpleNamespace(
+            llm_output={"token_usage": {"prompt_tokens": "lots",
+                                        "completion_tokens": 10}}),
+            run_id="r-llm")
+        h.on_chain_end({}, run_id="r-chain")
+        self.assertEqual(self.tracker.attempts[0]["steps"][0]["cost_basis"],
+                         "unknown")
+        self.assertEqual(self.tracker.unknown_usage_calls, 1)
+
     def test_unknown_model_falls_back_to_estimate(self):
         h = self.h
         h.on_chain_start({}, {}, run_id="r-chain")
@@ -216,6 +260,40 @@ class _FakeResponses:
                                                 output_tokens=150))
 
 
+class _FakeChatCompletionsNoUsage:
+    """Completions endpoint whose responses carry no usage object."""
+
+    def create(self, **kwargs):
+        return SimpleNamespace(model=kwargs.get("model"), usage=None)
+
+
+class _FakeChatNoUsage:
+    def __init__(self):
+        self.completions = _FakeChatCompletionsNoUsage()
+
+
+class _FakeResponsesNoUsageFields:
+    """Responses endpoint returning a usage shell with no token fields."""
+
+    def create(self, **kwargs):
+        return SimpleNamespace(model=kwargs.get("model"), usage=_FakeUsage())
+
+
+class _FakeChatCompletionsBadUsage:
+    """Completions endpoint whose usage token fields are not numbers."""
+
+    def create(self, **kwargs):
+        return SimpleNamespace(
+            model=kwargs.get("model"),
+            usage=_FakeUsage(prompt_tokens="lots",
+                             completion_tokens=None))
+
+
+class _FakeChatBadUsage:
+    def __init__(self):
+        self.completions = _FakeChatCompletionsBadUsage()
+
+
 class _FakeClient:
     def __init__(self):
         self.chat = _FakeChat()
@@ -273,6 +351,57 @@ class OpenAIWrapperTest(unittest.TestCase):
         self.assertEqual(len(self.client.chat.completions.calls), 1)
         self.assertEqual(self.client.chat.completions.calls[0]["model"],
                          "gpt-5.6-mini")
+
+    def test_response_without_usage_is_unknown_not_measured(self):
+        # Lane-2 finding 5: an OpenAI-compatible endpoint may return a
+        # non-streaming response with usage=None. The call must be
+        # recorded as unknown usage, never as a measured $0.00.
+        client = SimpleNamespace(chat=_FakeChatNoUsage(),
+                                 responses=_FakeResponses())
+        tracker = Tracker("test-agent")
+        wrapped = wrap_openai_client(client, tracker)
+        tracker.start_attempt(case_id="C-8")
+        wrapped.chat.completions.create(model="gpt-5.6-mini", messages=[])
+        tracker.end_attempt(success=True)
+        a = tracker.attempts[0]
+        self.assertEqual(a["model"], 0)
+        self.assertEqual(a["steps"][0]["cost_basis"], "unknown")
+        self.assertEqual(tracker.unknown_usage_calls, 1)
+        self.assertEqual(tracker.pnl()["missing_usage_models"],
+                         ["openai:gpt-5.6-mini"])
+        self.assertEqual(tracker.pnl()["unpriced_models"], [])
+
+    def test_usage_with_nonnumeric_token_fields_is_unknown(self):
+        # A present but unparseable token field is not a
+        # measurement; same unknown treatment as a missing one.
+        client = SimpleNamespace(chat=_FakeChatBadUsage(),
+                                 responses=_FakeResponses())
+        tracker = Tracker("test-agent")
+        wrapped = wrap_openai_client(client, tracker)
+        tracker.start_attempt(case_id="C-10")
+        wrapped.chat.completions.create(model="gpt-5.6-mini",
+                                        messages=[])
+        tracker.end_attempt(success=True)
+        a = tracker.attempts[0]
+        self.assertEqual(a["steps"][0]["cost_basis"], "unknown")
+        self.assertEqual(tracker.unknown_usage_calls, 1)
+
+    def test_usage_object_without_token_fields_is_unknown(self):
+        # A usage shell carrying no token fields reported nothing
+        # either; same unknown treatment as usage=None.
+        client = SimpleNamespace(chat=_FakeChat(),
+                                 responses=_FakeResponsesNoUsageFields())
+        tracker = Tracker("test-agent")
+        wrapped = wrap_openai_client(client, tracker)
+        tracker.start_attempt(case_id="C-9")
+        wrapped.responses.create(model="gpt-5-nano", input="hi")
+        tracker.end_attempt(success=True)
+        a = tracker.attempts[0]
+        self.assertEqual(a["model"], 0)
+        self.assertEqual(a["steps"][0]["cost_basis"], "unknown")
+        self.assertEqual(tracker.unknown_usage_calls, 1)
+        self.assertEqual(tracker.pnl()["missing_usage_models"],
+                         ["openai:gpt-5-nano"])
 
 
 if __name__ == "__main__":

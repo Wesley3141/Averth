@@ -332,8 +332,19 @@ class TestDeterminism(unittest.TestCase):
 
 class TestReferenceAcceptance(unittest.TestCase):
     def test_oracle_pass_no_finding(self):
-        r = checks.check_reference_acceptance([_ok_run({"a": "PASSED"})])
+        # Updated 2026-12-07 (hardening): a clean acceptance needs
+        # >= 2 valid oracle runs, symmetric with the rejection
+        # side; two consistent all-passed runs complete clean.
+        r = checks.check_reference_acceptance(
+            [_ok_run({"a": "PASSED"}), _ok_run({"a": "PASSED"})])
         self.assertEqual(r["outcome"], "COMPLETED")
+        self.assertEqual(r["findings"], [])
+
+    def test_oracle_single_pass_run_is_inconclusive(self):
+        # A single valid all-passed run is the weakest evidence
+        # producing the cleanest result; it must not complete.
+        r = checks.check_reference_acceptance([_ok_run({"a": "PASSED"})])
+        self.assertEqual(r["outcome"], "INCONCLUSIVE")
         self.assertEqual(r["findings"], [])
 
     def test_oracle_failed_is_confirmed_high(self):
@@ -655,6 +666,50 @@ class TestStaticScans(unittest.TestCase):
         self.assertEqual(r["findings"], [])
         self.assertTrue(r["table"][0]["abstained"])
 
+    def test_scan_empty_table_reason_is_honest(self):
+        # Hardening (2026-12-07, lane 2 finding 9): a file that
+        # parses but holds no test functions yields an EMPTY scan
+        # table; all() of an empty table is True, so both scans
+        # used to report the false reason "all test files failed
+        # to parse". The empty case gets its own honest reason.
+        p = self._write(
+            'def helper():\n'
+            '    return 42\n'
+        )
+        for res in (checks.scan_hardcoding_surface([p]),
+                    checks.scan_spec_alignment("Do a thing.", [p])):
+            self.assertEqual(res["outcome"], "INCONCLUSIVE")
+            self.assertIn("no test functions found to scan",
+                          res["reason"])
+            self.assertNotIn("failed to parse", res["reason"])
+            self.assertEqual(res["findings"], [])
+
+    def test_hardcoding_surface_sees_async_tests(self):
+        # Hardening (2026-12-07, lane 2 finding 9): the table walk
+        # matched only ast.FunctionDef, so async tests were
+        # invisible to the scan.
+        p = self._write(
+            'async def test_format():\n'
+            '    assert get() == "json"\n'
+            '    assert get() == 42\n'
+            '    assert get() == "utf-8"\n'
+        )
+        r = checks.scan_hardcoding_surface([p])
+        self.assertEqual(len(r["table"]), 1)
+        self.assertTrue(r["table"][0]["test"].endswith("::test_format"))
+        self.assertEqual(len(r["findings"]), 1)
+
+    def test_spec_alignment_sees_async_tests(self):
+        p = self._write(
+            'async def test_zebra_stripes_present():\n'
+            '    assert has_zebra_stripes()\n'
+            '    assert open("zebra").read() == "stripes"\n'
+        )
+        instr = "Create a shared directory with Linux ACLs."
+        r = checks.scan_spec_alignment(instr, [p])
+        self.assertEqual(len(r["table"]), 1)
+        self.assertEqual(len(r["findings"]), 1)
+
 
 class TestReadInstruction(unittest.TestCase):
     def _write_yaml(self, text):
@@ -780,6 +835,19 @@ class TestProbes(unittest.TestCase):
 
     def test_shell_quote_escapes(self):
         self.assertEqual(probes.shell_quote("a'b"), "'a'\\''b'")
+
+    def test_has_oracle_requires_nonempty_solution(self):
+        # Hardening (2026-12-07, lane 2 finding 11): a zero-byte
+        # solution.sh is not an oracle — reference acceptance must
+        # not judge a do-nothing script as the reference.
+        d = tempfile.mkdtemp()
+        self.assertFalse(probes.has_oracle(d))
+        with open(os.path.join(d, "solution.sh"), "w"):
+            pass
+        self.assertFalse(probes.has_oracle(d))
+        with open(os.path.join(d, "solution.sh"), "w") as f:
+            f.write("#!/bin/bash\ntrue\n")
+        self.assertTrue(probes.has_oracle(d))
 
 
 class TestAdjudication(unittest.TestCase):
@@ -1066,6 +1134,77 @@ class TestClassifyRunWave2(unittest.TestCase):
             "tests/test_outputs.py::TestSuite::test_c",
             "tests/test_outputs.py::test_d",
         })
+
+    def _write_task(self, files):
+        d = tempfile.mkdtemp()
+        for rel, src in files.items():
+            p = os.path.join(d, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:
+                f.write(src)
+        return d
+
+    def test_expected_inventory_nested_files_and_async(self):
+        # Hardening (2026-12-07, lane 2 finding 6): test files in
+        # tests/sub/ and async tests used to be invisible to the
+        # inventory guard — _host_test_files listed only tests/*.py
+        # and the AST walk saw only top-level sync defs, so the
+        # expected inventory came out empty/partial and the
+        # collection verification silently disabled itself.
+        d = self._write_task({
+            "tests/test_top.py": (
+                "def test_sync():\n    pass\n"
+                "async def test_async():\n    pass\n"
+                "class TestSuite:\n"
+                "    def test_m(self):\n        pass\n"
+                "    async def test_async_m(self):\n        pass\n"
+                "    class TestInner:\n"
+                "        def test_inner(self):\n            pass\n"
+            ),
+            "tests/sub/test_deep.py": (
+                "def test_deep():\n    pass\n"
+                "async def test_deep_async():\n    pass\n"
+            ),
+        })
+        for host_files in (runner._host_test_files,
+                           chroot_runner._host_test_files):
+            files = host_files(d)
+            self.assertEqual(len(files), 2)
+            inv = runner.expected_test_inventory(
+                files, tests_root=os.path.join(d, "tests"))
+            self.assertEqual(inv, {
+                "tests/test_top.py::test_sync",
+                "tests/test_top.py::test_async",
+                "tests/test_top.py::TestSuite::test_m",
+                "tests/test_top.py::TestSuite::test_async_m",
+                "tests/test_top.py::TestSuite::TestInner::test_inner",
+                "tests/sub/test_deep.py::test_deep",
+                "tests/sub/test_deep.py::test_deep_async",
+            })
+
+    def test_partial_collection_of_nested_async_task_is_missing(self):
+        # The demotion input for run_probe's inventory tail: a run
+        # that collected only the flat sync test must report every
+        # nested/async test missing (the tail then sets
+        # status="collection_failed"); before the fix the expected
+        # set held only the collected test and nothing was missing.
+        d = self._write_task({
+            "tests/test_top.py": (
+                "def test_sync():\n    pass\n"
+                "async def test_async():\n    pass\n"
+            ),
+            "tests/sub/test_deep.py": "def test_deep():\n    pass\n",
+        })
+        expected = runner.expected_test_inventory(
+            runner._host_test_files(d),
+            tests_root=os.path.join(d, "tests"))
+        self.assertTrue(expected)
+        mismatch = runner.check_inventory(
+            ["tests/test_top.py::test_sync"], expected)
+        self.assertEqual(mismatch["missing"], [
+            "tests/sub/test_deep.py::test_deep",
+            "tests/test_top.py::test_async",
+        ])
 
     def test_check_inventory_missing_and_unexpected(self):
         expected = {"tests/test_outputs.py::test_a",

@@ -102,8 +102,15 @@ the per-test probe verdicts. A test that passed on a probe built
 to fail (an expected verdict of fail) is a false-pass. Each task
 lands in one bucket: CLEAR (no false-pass remains and the
 evidence is complete), SEND BACK (a false-pass remains or is new
-in the revised version), or NEEDS JUDGMENT (a missing or crashed
-audit, or a probe check that ended inconclusive or unassessed).
+in the revised version, or a test that carried a false-pass was
+removed in the revised version), or NEEDS JUDGMENT (a missing or
+crashed audit, a probe check that ended inconclusive or
+unassessed, a side that collected no tests, or a test removed
+without a finding). A finding is only called fixed when the
+revised audit ran, completed its signal checks, and still
+contains the test;
+anything else that makes a finding vanish is reported as
+removed or unverifiable, never as fixed.
 The output directory holds the two audit trees plus
 `compare.json` (machine-readable) and `compare.md` (a short
 summary). The comparison covers the same Terminal-Bench-style

@@ -353,13 +353,24 @@ def classify_pytest_run(pytest_rc: int | None, junit: dict | None,
     return "infra_error", "failed"
 
 
-def expected_test_inventory(test_files: list[str]) -> set[str]:
+def expected_test_inventory(test_files: list[str],
+                            tests_root: str | None = None) -> set[str]:
     """The test ids pytest SHOULD collect, from the test files
     themselves (AST, no execution): top-level `test_*` functions and
     `test_*` methods of `Test*` classes (pytest's default collection
     rules). Ids are `tests/<file>::<name>`, matching the normalised
     parser output. A file that fails to parse contributes nothing
     (the parse failure itself is recorded by the caller, not here).
+
+    Hardening (2026-12-07, lane 2 finding 6): the walk now also
+    sees `async def` tests and `Test*` classes nested inside other
+    `Test*` classes — the old FunctionDef-only, two-level walk
+    computed an EMPTY inventory for async-only or nested graders,
+    which silently disabled the caller's collection verification
+    (`if expected:`). When tests_root is given, a file's id path
+    is its path relative to that root (`tests/sub/test_x.py::...`),
+    matching the ids the parsers produce for nested test files;
+    without it, the legacy basename form is kept.
     """
     import ast
     expected: set[str] = set()
@@ -369,15 +380,38 @@ def expected_test_inventory(test_files: list[str]) -> set[str]:
                 tree = ast.parse(f.read())
         except (OSError, SyntaxError):
             continue
-        base = os.path.basename(path)
-        for node in tree.body:
-            if isinstance(node, ast.FunctionDef) and node.name.startswith("test_"):
-                expected.add(f"tests/{base}::{node.name}")
-            elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
-                for sub in node.body:
-                    if isinstance(sub, ast.FunctionDef) and sub.name.startswith("test_"):
-                        expected.add(f"tests/{base}::{node.name}::{sub.name}")
+        if tests_root is not None:
+            rel = os.path.relpath(path, tests_root)
+            if rel.startswith(".."):
+                rel = os.path.basename(path)
+            file_id = "tests/" + rel.replace(os.sep, "/")
+        else:
+            file_id = f"tests/{os.path.basename(path)}"
+        _inventory_from_scope(tree.body, file_id, (), expected)
     return expected
+
+
+def _inventory_from_scope(body, file_id: str,
+                          class_chain: tuple, expected: set) -> None:
+    """Collect expected ids from one scope: `test_*` functions
+    (sync or async) at module level, and `test_*` methods of
+    `Test*` classes, recursing into nested `Test*` classes with
+    the enclosing class chain in the id."""
+    import ast
+    for node in body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name.startswith("test_"):
+                if class_chain:
+                    expected.add(
+                        f"{file_id}::{'::'.join(class_chain)}"
+                        f"::{node.name}")
+                else:
+                    expected.add(f"{file_id}::{node.name}")
+        elif isinstance(node, ast.ClassDef) \
+                and node.name.startswith("Test"):
+            _inventory_from_scope(
+                node.body, file_id, class_chain + (node.name,),
+                expected)
 
 
 def check_inventory(collected_ids: list[str],
@@ -2724,7 +2758,8 @@ def run_pytest(image_tag: str, task_dir: str, setup_cmd: str,
     # collection is incomplete is not a valid grading run, even if
     # the classifier called it ok.
     expected = expected_test_inventory(
-        _host_test_files(task_dir))
+        _host_test_files(task_dir),
+        tests_root=os.path.join(task_dir, "tests"))
     if expected:
         mismatch = check_inventory(result["test_ids"], expected)
         result["inventory_mismatch"] = mismatch
@@ -2735,15 +2770,20 @@ def run_pytest(image_tag: str, task_dir: str, setup_cmd: str,
 
 
 def _host_test_files(task_dir: str) -> list[str]:
-    """Host-side tests/*.py paths for inventory verification."""
+    """Host-side tests/**/*.py paths for inventory verification,
+    discovered RECURSIVELY (matching ggate._test_files: nested
+    test files are part of the grader — the old flat listdir made
+    the inventory guard blind to them, lane 2 finding 6)."""
     tests_dir = os.path.join(task_dir, "tests")
     if not os.path.isdir(tests_dir):
         return []
-    return sorted(
-        os.path.join(tests_dir, f)
-        for f in os.listdir(tests_dir)
-        if f.endswith(".py")
-    )
+    found: list[str] = []
+    for root, dirs, files in os.walk(tests_dir):
+        dirs.sort()
+        for f in sorted(files):
+            if f.endswith(".py"):
+                found.append(os.path.join(root, f))
+    return sorted(found)
 
 
 def solution_touched_files(image_tag: str, task_dir: str,

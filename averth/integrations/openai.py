@@ -19,6 +19,10 @@ are timed around the SDK invocation. Models missing from the pricing table
 fall back to an estimated price and are flagged in
 pnl()["unpriced_models"], so estimated spend is visible, never hidden.
 
+A non-streaming response with no usage object at all (some
+OpenAI-compatible endpoints omit it) is logged with missing_usage=True:
+its $0.00 is recorded as unknown, never as measured spend.
+
 Streaming: with stream=True the SDK returns an iterator immediately, so no
 usage exists at call time. The wrapper returns a lightweight iterator proxy:
 chunks pass through to the caller unchanged, and when the stream is fully
@@ -68,6 +72,34 @@ def _usage_tokens(usage):
     return in_tok, out_tok
 
 
+def _usage_reported(usage):
+    """True when a usage object carries at least one usable token
+    field.
+
+    A usage object with no token fields at all reported nothing
+    (some OpenAI-compatible endpoints return an empty usage shell),
+    and a field whose value cannot be read as a number is not a
+    measurement either; callers treat both exactly like a missing
+    usage object.
+    """
+    if usage is None:
+        return False
+    for name in ("prompt_tokens", "input_tokens",
+                 "completion_tokens", "output_tokens"):
+        if isinstance(usage, dict):
+            value = usage.get(name)
+        else:
+            value = getattr(usage, name, None)
+        if value is None:
+            continue
+        try:
+            int(value)
+        except (TypeError, ValueError):
+            continue
+        return True
+    return False
+
+
 def _usage_cached_tokens(usage):
     """Cached input tokens from usage details (dict or object).
 
@@ -100,10 +132,25 @@ def _capture(tracker, provider, model, resp):
     usage = getattr(resp, "usage", None)
     in_tok, out_tok = _usage_tokens(usage)
     cached_tok = _usage_cached_tokens(usage)
+    # A response with no usage object (some OpenAI-compatible endpoints
+    # omit it, or return one with no token fields) reported no tokens:
+    # the call is logged with missing_usage=True so its $0.00 is
+    # recorded as unknown, never as measured spend — the same rule the
+    # streaming path applies.
+    missing = not _usage_reported(usage)
+    if missing:
+        tracker.missing_usage.add("%s:%s" % (provider, model))
     try:
         tracker.log_model_call(provider, model, in_tok, out_tok,
-                               cached_input_tokens=cached_tok)
+                               cached_input_tokens=cached_tok,
+                               missing_usage=missing)
     except KeyError:
+        if missing:
+            # The estimate fallback has no unknown basis and does not
+            # count the call itself; count it here so the gap stays
+            # visible alongside the $0 estimate instead of looking
+            # like measured zero spend.
+            tracker.unknown_usage_calls += 1
         cost = pricing.estimated_model_cost(provider, model, in_tok, out_tok)
         tracker.log_model_cost_estimate(provider, model, cost, in_tok, out_tok,
                                         cached_input_tokens=cached_tok)

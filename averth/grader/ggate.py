@@ -5725,7 +5725,8 @@ def _audit_task_impl(task_dir: str, out_dir: str, timeout_s: int,
         for key in ("unassessed_tests", "unexercised_tests",
                     "non_rejection_tests", "errored_tests",
                     "partial_observations", "differing_environments",
-                    "differing_artifacts", "input_conditions"):
+                    "differing_artifacts", "input_conditions",
+                    "inconclusive_families"):
             if key in result:
                 entry[key] = result[key]
         report["check_outcomes"][name] = entry
