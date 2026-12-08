@@ -236,6 +236,26 @@ def evidence_gaps(report, side: str) -> list[str]:
     return gaps
 
 
+def verdict_tests(report) -> set:
+    """Tests with at least one recorded verdict in some run of
+    the report. Inventory alone only proves a test was
+    collected; a verdict proves it was actually judged."""
+    out: set = set()
+    if not isinstance(report, dict):
+        return out
+    results = report.get("probe_results")
+    if not isinstance(results, dict):
+        return out
+    for entry in results.values():
+        if not isinstance(entry, dict):
+            continue
+        verdicts = entry.get("verdicts")
+        if isinstance(verdicts, dict):
+            out.update(v for v in verdicts
+                       if isinstance(v, str))
+    return out
+
+
 def unexercised_tests(report) -> set:
     """Tests a report's signal checks collected but did not
     exercise (skipped, xfail, errored, or unassessed). A test that
@@ -319,8 +339,9 @@ def diff_task(name: str, before, after) -> dict:
     # "Fixed" is a claim about the after side, and it is established
     # only when the after run exists, its signal checks completed
     # (no evidence gaps on either side), its test inventory was
-    # collected, the test is still present, and the after side's
-    # signal checks actually exercised it. Anything else that
+    # collected, the test is still present, the after side's
+    # signal checks actually exercised it, and at least one after
+    # run recorded an actual verdict for it. Anything else that
     # makes a before-side defect vanish (a missing or inconclusive
     # run, a deleted or skip-marked test, partial before-side
     # evidence) is not a fix and must not be labeled one.
@@ -328,6 +349,7 @@ def diff_task(name: str, before, after) -> dict:
     after_settles = isinstance(after, dict) \
         and not evidence_gaps(after, "after") and bool(a_inv)
     a_unexercised = unexercised_tests(after)
+    a_verdicts = verdict_tests(after)
     notes: list[str] = []
 
     def _format_match(test: str):
@@ -362,7 +384,8 @@ def diff_task(name: str, before, after) -> dict:
                 else:
                     change = "removed"
             elif after_settles and not b_gaps \
-                    and test not in a_unexercised:
+                    and test not in a_unexercised \
+                    and test in a_verdicts:
                 change = "fixed"
             else:
                 change = "unverifiable"

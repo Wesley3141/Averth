@@ -267,6 +267,21 @@ class TestBuckets(unittest.TestCase):
         self.assertEqual(d["fixed_tests"], [])
         self.assertEqual(d["unverifiable_tests"], [T1])
 
+    def test_no_verdict_anywhere_is_not_fixed(self):
+        # Wesley's residual repro (2026-12-07): the test stays in
+        # the after inventory (collected) but no run recorded a
+        # verdict for it, so nothing re-judged it. A finding is
+        # fixed only on an actual before-and-after verdict.
+        before = _report(findings=[
+            _finding("shortcut_resistance", T1, family="stub")])
+        after = _report()
+        for run in after["probe_results"].values():
+            run["verdicts"].pop(T1, None)
+        d = compare.diff_task("t", before, after)
+        self.assertEqual(d["bucket"], "needs_judgment")
+        self.assertEqual(d["fixed_tests"], [])
+        self.assertEqual(d["unverifiable_tests"], [T1])
+
     def test_malformed_unexercised_record_blocks_fixed(self):
         # Defense in depth (V2 verification, 2026-12-07): an
         # unexercised_tests value that is not a list is a

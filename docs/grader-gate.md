@@ -107,8 +107,9 @@ removed in the revised version), or NEEDS JUDGMENT (a missing or
 crashed audit, a probe check that ended inconclusive or
 unassessed, a side that collected no tests, or a test removed
 without a finding). A finding is only called fixed when the
-revised audit ran, completed its signal checks, and still
-contains the test;
+revised audit ran, completed its signal checks, still
+contains the test, and at least one revised run recorded an
+actual verdict for it;
 anything else that makes a finding vanish is reported as
 removed or unverifiable, never as fixed.
 The output directory holds the two audit trees plus

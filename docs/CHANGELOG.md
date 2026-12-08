@@ -38,6 +38,13 @@
   needs >= 2 valid oracle runs, the same bar a confirmed
   rejection already had. A single all-passed run is
   INCONCLUSIVE instead of COMPLETED.
+- The version comparison now requires an actual verdict, not
+  just presence: a test that stays in the revised inventory
+  (collected) but has no recorded verdict in any revised run
+  is "unverifiable", never "fixed", and its task cannot CLEAR.
+  A finding is called fixed only on a before-and-after verdict.
+  Reproduced by Wesley Deklich (2026-12-07) against the first
+  hardening build; regression test added.
 - Runner test inventory is recursive and sees async tests, so
   collection verification no longer disables itself on tasks
   whose tests live in subdirectories or are `async def`; the
